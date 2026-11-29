@@ -4,6 +4,7 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
+    """Defines application configuration parameters, inheriting from BaseSettings and loading environment variables from a .env file. It holds settings for the application name, security keys, database connection, and operational parameters like Ollama model names and RAG thresholds. These settings include constants for query planning, Reciprocal Rank Fusion, and user taste profile weighting."""
     APP_NAME: str = "MoodBeats API"
     SECRET_KEY: str = ""
     ALGORITHM: str = "HS256"
