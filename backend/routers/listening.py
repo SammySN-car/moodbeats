@@ -82,9 +82,13 @@ def get_listening_history(
     db: Session = Depends(get_db),
     limit: int = Query(default=20, ge=1, le=500),
 ):
-    """Return the user's most recent listening events with song details."""
+    """Return the user's most recent listening events with song details.
+
+    Events whose song has since been deleted are skipped; one such event used to fail the
+    whole response, because every history item must carry its song."""
     events = (
         db.query(ListeningEvent)
+        .join(Song, ListeningEvent.song_id == Song.id)
         .filter(ListeningEvent.user_id == current_user.id)
         .order_by(desc(ListeningEvent.created_at))
         .limit(limit)
