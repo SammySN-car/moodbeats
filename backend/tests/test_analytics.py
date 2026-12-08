@@ -14,3 +14,44 @@ def test_mood_distribution_empty(test_client, test_user, auth_headers):
 def test_analytics_requires_auth(test_client):
     response = test_client.get("/api/analytics/stats")
     assert response.status_code in (401, 403)
+
+
+def test_mood_map_returns_analysed_songs_only(test_client, test_user, auth_headers, test_db):
+    from tests.conftest import TestSessionLocal, create_test_song
+
+    db = TestSessionLocal()
+    measured = create_test_song(db, test_user.id, "Measured")
+    measured.valence, measured.energy, measured.mood = 0.8, 0.9, "euphoric"
+    unanalysed = create_test_song(db, test_user.id, "Never Analysed")
+    unanalysed.valence, unanalysed.energy, unanalysed.mood = 0.5, 0.5, "chill"
+    db.commit()
+    measured_id = measured.id
+    db.close()
+
+    response = test_client.get("/api/analytics/mood-map", headers=auth_headers)
+    assert response.status_code == 200
+    assert response.json() == [{"id": measured_id, "valence": 0.8, "energy": 0.9, "mood": "euphoric"}]
+
+
+def test_mood_map_limits_each_mood(test_client, test_user, auth_headers, test_db):
+    from tests.conftest import TestSessionLocal, create_test_song
+
+    db = TestSessionLocal()
+    for i in range(5):
+        song = create_test_song(db, test_user.id, f"Sad {i}")
+        song.valence, song.energy, song.mood = 0.2, 0.3, "sad"
+    for i in range(2):
+        song = create_test_song(db, test_user.id, f"Happy {i}")
+        song.valence, song.energy, song.mood = 0.9, 0.8, "euphoric"
+    db.commit()
+    db.close()
+
+    response = test_client.get("/api/analytics/mood-map?per_mood=3", headers=auth_headers)
+    moods = [point["mood"] for point in response.json()]
+    assert moods.count("sad") == 3
+    assert moods.count("euphoric") == 2
+
+
+def test_mood_map_requires_auth(test_client):
+    response = test_client.get("/api/analytics/mood-map")
+    assert response.status_code in (401, 403)
