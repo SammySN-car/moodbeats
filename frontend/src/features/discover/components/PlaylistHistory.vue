@@ -1,30 +1,36 @@
 ﻿<script setup>
 import { ref, computed, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
 import client from '../../../api/client'
 
-const router = useRouter()
 const playlists = ref([])
 const loading = ref(true)
 const error = ref('')
 const deleteError = ref('')
 
-const visiblePlaylists = computed(() => {
-  return playlists.value.filter(pl => (pl.items?.length || 0) > 0)
-})
+const visiblePlaylists = computed(() => playlists.value.filter(pl => (pl.items?.length || 0) > 0))
+
+const KNOWN_MOODS = ['euphoric', 'chill', 'sad', 'energetic', 'romantic']
+const moodKey = (m) => (KNOWN_MOODS.includes((m || '').toLowerCase()) ? m.toLowerCase() : 'neutral')
+
+// A thin strip showing each playlist's real mood mix.
+function mix(pl) {
+  const counts = {}
+  for (const item of pl.items || []) {
+    if (item.song?.mood) counts[moodKey(item.song.mood)] = (counts[moodKey(item.song.mood)] || 0) + 1
+  }
+  const total = Object.values(counts).reduce((a, b) => a + b, 0)
+  return Object.entries(counts).map(([key, n]) => ({ key, pct: (n / total) * 100 })).sort((a, b) => b.pct - a.pct)
+}
 
 function formatRelativeTime(dateStr) {
   if (!dateStr) return ''
-  const now = Date.now()
-  const then = new Date(dateStr).getTime()
-  const diff = now - then
-  const minutes = Math.floor(diff / 60000)
-  if (minutes < 1) return 'Just now'
-  if (minutes < 60) return `${minutes}m ago`
+  const minutes = Math.floor((Date.now() - new Date(dateStr).getTime()) / 60000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
   const hours = Math.floor(minutes / 60)
-  if (hours < 24) return `${hours}h ago`
+  if (hours < 24) return `${hours} h ago`
   const days = Math.floor(hours / 24)
-  if (days < 7) return `${days}d ago`
+  if (days < 7) return `${days} days ago`
   return new Date(dateStr).toLocaleDateString()
 }
 
@@ -34,26 +40,20 @@ async function fetchPlaylists() {
     const res = await client.get('/playlists', { params: { limit: 50 } })
     playlists.value = res.data
   } catch {
-    error.value = 'Failed to load playlists'
+    error.value = 'Your playlists could not be loaded. Check that the server is running, then reload.'
   } finally {
     loading.value = false
   }
 }
 
-async function deletePlaylist(pl, e) {
-  e.stopPropagation()
-  if (!confirm(`Delete "${pl.name}"?`)) return
+async function deletePlaylist(pl) {
+  if (!confirm(`Delete "${pl.name}"? This cannot be undone.`)) return
   try {
     await client.delete(`/playlists/${pl.id}`)
     playlists.value = playlists.value.filter(p => p.id !== pl.id)
   } catch {
-    deleteError.value = 'Failed to delete'
-    setTimeout(() => deleteError.value = '', 3000)
+    deleteError.value = `"${pl.name}" could not be deleted. Try again.`
   }
-}
-
-function openPlaylist(pl) {
-  router.push(`/playlists/${pl.id}`)
 }
 
 onMounted(fetchPlaylists)
@@ -62,83 +62,103 @@ onMounted(fetchPlaylists)
 <template>
   <section class="page">
     <header class="heading">
-      <div>
-        <p class="eyebrow">YOUR HISTORY</p>
-        <h1>Playlists</h1>
-        <p>Playlists you've generated or imported.</p>
-      </div>
+      <p class="page-eyebrow">Playlists</p>
+      <h1 class="page-title">Your playlists</h1>
+      <p class="page-lead">Playlists you built on Discover or imported from Spotify.</p>
     </header>
 
-    <div v-if="deleteError" class="error-banner">{{ deleteError }}</div>
+    <p v-if="deleteError" class="alert-error" role="alert">{{ deleteError }}</p>
 
-    <div v-if="loading" class="grid">
-      <div v-for="n in 4" :key="n" class="skeleton-card">
-        <div class="skeleton-line w60"></div>
-        <div class="skeleton-line w80"></div>
-        <div class="skeleton-line w40"></div>
-      </div>
+    <div v-if="loading" class="grid" aria-busy="true">
+      <div v-for="n in 6" :key="n" class="skeleton"></div>
     </div>
 
-    <div v-else-if="error" class="error-banner">{{ error }}</div>
+    <p v-else-if="error" class="alert-error" role="alert">{{ error }}</p>
 
     <div v-else-if="!visiblePlaylists.length" class="empty">
-      <div class="empty-icon">&#127925;</div>
       <h2>No playlists yet</h2>
-      <p>Generate your first playlist on the Discover page.</p>
-      <router-link to="/discover" class="empty-btn">Go to Discover</router-link>
+      <p>Describe a mood on Discover and your first playlist appears here.</p>
+      <router-link to="/discover" class="btn btn-primary">Go to Discover</router-link>
     </div>
 
-    <div v-else class="grid">
-      <article
-        v-for="pl in visiblePlaylists"
-        :key="pl.id"
-        class="playlist-card"
-        @click="openPlaylist(pl)"
-      >
-        <div class="card-top">
-          <h3>{{ pl.name }}</h3>
-          <button class="card-delete" @click="deletePlaylist(pl, $event)" title="Delete playlist">&times;</button>
+    <ul v-else class="grid">
+      <li v-for="pl in visiblePlaylists" :key="pl.id" class="card">
+        <div class="strip" aria-hidden="true">
+          <span v-for="m in mix(pl)" :key="m.key" :class="`fill-${m.key}`" :style="{ width: m.pct + '%' }"></span>
         </div>
-        <p class="desc">"{{ pl.description }}"</p>
-        <div class="meta">
-          <span>{{ pl.items?.length || 0 }} tracks</span>
-          <span>{{ formatRelativeTime(pl.created_at) }}</span>
+        <router-link :to="`/playlists/${pl.id}`" class="card-link">
+          <h2 class="card-title">{{ pl.name }}</h2>
+        </router-link>
+        <p v-if="pl.description" class="desc">{{ pl.description }}</p>
+        <p v-if="pl.source_prompt" class="prompt">From “{{ pl.source_prompt }}”</p>
+        <div class="card-foot">
+          <span class="num meta">{{ pl.items.length.toLocaleString('en') }} songs · {{ formatRelativeTime(pl.created_at) }}</span>
+          <button class="icon-del" type="button" :aria-label="`Delete ${pl.name}`" @click="deletePlaylist(pl)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" /></svg>
+          </button>
         </div>
-        <p v-if="pl.source_prompt" class="prompt">Prompt: "{{ pl.source_prompt }}"</p>
-      </article>
-    </div>
+      </li>
+    </ul>
   </section>
 </template>
 
 <style scoped>
-.page{max-width:1180px;margin:auto}
-.heading{display:flex;justify-content:space-between;align-items:end;margin-bottom:28px}
-.eyebrow{margin:0 0 8px;color:#f5b942;font-size:10px;font-weight:800;letter-spacing:.14em}
-.heading h1{margin:0;font-size:clamp(30px,5vw,44px);letter-spacing:-.055em}
-.heading p:not(.eyebrow){margin:10px 0 0;color:#8e97a6;font-size:14px}
-.error-banner{margin:0 0 16px;padding:10px 14px;border:1px solid rgba(248,113,113,.3);border-radius:10px;background:rgba(248,113,113,.08);color:#f87171;font-size:12px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
-.skeleton-card{padding:22px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:rgba(255,255,255,.035);animation:pulse 1.5s ease-in-out infinite}
-.skeleton-line{height:12px;border-radius:6px;background:rgba(255,255,255,.08);margin-bottom:10px}
-.w60{width:60%}.w80{width:80%}.w40{width:40%}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
-.empty{display:flex;flex-direction:column;align-items:center;text-align:center;padding:80px 20px}
-.empty-icon{font-size:48px;margin-bottom:16px}
-.empty h2{margin:0 0 8px;font-size:22px}
-.empty p{margin:0 0 20px;color:#8e97a6;font-size:14px}
-.empty-btn{padding:10px 24px;border-radius:10px;background:#f5b942;color:#17191d;font-weight:700;font-size:13px;text-decoration:none;transition:.2s}
-.empty-btn:hover{background:#e5a932}
-.playlist-card{padding:22px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:rgba(255,255,255,.035);transition:.2s;cursor:pointer}
-.playlist-card:hover{border-color:rgba(245,185,66,.3);background:rgba(255,255,255,.05)}
-.card-top{display:flex;justify-content:space-between;align-items:start}
-.card-top h3{margin:0 0 6px;font-size:17px;letter-spacing:-.02em;flex:1;min-width:0}
-.card-delete{
-  background:none;border:none;color:#687180;font-size:20px;cursor:pointer;
-  padding:0 4px;line-height:1;transition:.2s;flex-shrink:0;
+.page { max-width: 1180px; margin: auto; }
+.heading { display: grid; gap: 10px; margin-bottom: 26px; }
+.alert-error { margin-bottom: 16px; }
+
+.grid { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 14px; }
+.card {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding: 0 18px 14px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface);
 }
-.card-delete:hover{color:#f87171}
-.desc{margin:0 0 12px;color:#8e97a6;font-size:13px;font-style:italic}
-.meta{display:flex;justify-content:space-between;color:#8e97a6;font-size:11px}
-.prompt{margin:12px 0 0;color:#687180;font-size:11px;font-style:italic}
-@media(max-width:480px){.grid{grid-template-columns:1fr}.heading{align-items:start;flex-direction:column}}
+.card:hover, .card:focus-within { border-color: var(--line-strong); }
+.strip { display: flex; height: 5px; margin: 0 -18px 10px; background: var(--surface-3); }
+.strip span { height: 100%; }
+.fill-euphoric { background: var(--mood-euphoric); }
+.fill-chill { background: var(--mood-chill); }
+.fill-sad { background: var(--mood-sad); }
+.fill-energetic { background: var(--mood-energetic); }
+.fill-romantic { background: var(--mood-romantic); }
+.fill-neutral { background: var(--mood-neutral); }
+
+.card-link { color: var(--text); text-decoration: none; }
+/* The whole card opens the playlist; the delete button sits above this layer. */
+.card-link::after { content: ''; position: absolute; inset: 0; }
+.card-link:focus-visible { outline: none; }
+.card:has(.card-link:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.card-title { font: 600 1.05rem/1.25 var(--font-display); letter-spacing: -0.015em; }
+.desc { color: var(--muted); font-size: 0.88rem; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.prompt { color: var(--faint); font-size: 0.8rem; }
+.card-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 4px; }
+.meta { color: var(--muted); font-size: 0.72rem; }
+.icon-del {
+  position: relative;
+  z-index: 1;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+}
+.icon-del:hover { color: var(--danger); background: var(--red-soft); }
+.icon-del svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+.empty { display: grid; gap: 8px; justify-items: center; padding: 64px 20px; border: 1px dashed var(--line-strong); border-radius: var(--r-lg); text-align: center; }
+.empty h2 { font: 600 1.1rem var(--font-display); }
+.empty p { color: var(--muted); }
+.empty .btn { margin-top: 6px; }
+
+.skeleton { height: 150px; border-radius: var(--r-lg); background: linear-gradient(90deg, var(--surface), var(--surface-3), var(--surface)); background-size: 200% 100%; animation: shimmer 1.3s infinite; }
 </style>

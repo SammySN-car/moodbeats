@@ -13,12 +13,10 @@ async function importPlaylist() {
   error.value = ''
   result.value = null
   try {
-    const res = await client.post('/playlists/import-spotify', {
-      spotify_url: playlistUrl.value.trim()
-    })
+    const res = await client.post('/playlists/import-spotify', { spotify_url: playlistUrl.value.trim() })
     result.value = res.data
   } catch (err) {
-    error.value = err.response?.data?.detail || 'Failed to import playlist'
+    error.value = err.response?.data?.detail || 'The playlist could not be imported. Check that the link is a public Spotify playlist.'
   } finally {
     importing.value = false
   }
@@ -28,110 +26,60 @@ async function importPlaylist() {
 <template>
   <section class="page">
     <header class="heading">
-      <div>
-        <p class="eyebrow">IMPORT PLAYLIST</p>
-        <h1>Spotify Playlist</h1>
-        <p>Paste a Spotify playlist URL to import all matching tracks.</p>
-      </div>
+      <p class="page-eyebrow">Spotify import</p>
+      <h1 class="page-title">Bring in a playlist</h1>
+      <p class="page-lead">Paste a public Spotify playlist link. Songs already in your library are matched into a new MoodBeats playlist.</p>
     </header>
 
     <form class="url-form" @submit.prevent="importPlaylist">
-      <input
-        v-model="playlistUrl"
-        type="url"
-        placeholder="https://open.spotify.com/playlist/..."
-        aria-label="Spotify playlist URL"
-      />
-      <button type="submit" :disabled="importing || !playlistUrl.trim()">
-        {{ importing ? 'Importing...' : 'Import' }}
-      </button>
+      <input v-model="playlistUrl" class="input-text" type="url" placeholder="https://open.spotify.com/playlist/…" aria-label="Spotify playlist link" />
+      <button class="btn btn-primary" type="submit" :disabled="importing || !playlistUrl.trim()">{{ importing ? 'Importing…' : 'Import playlist' }}</button>
     </form>
 
-    <div v-if="error" class="error-banner">{{ error }}</div>
+    <p v-if="error" class="alert-error" role="alert">{{ error }}</p>
 
-    <div v-if="result" class="result-card">
-      <h3>{{ result.playlist_name }}</h3>
-      <div class="stats">
-        <div class="stat">
-          <span class="stat-num">{{ result.total_tracks }}</span>
-          <span class="stat-label">Total tracks</span>
-        </div>
-        <div class="stat matched">
-          <span class="stat-num">{{ result.matched_tracks }}</span>
-          <span class="stat-label">Matched</span>
-        </div>
-        <div class="stat unmatched">
-          <span class="stat-num">{{ result.unmatched_tracks }}</span>
-          <span class="stat-label">Not in library</span>
-        </div>
-      </div>
+    <section v-if="result" class="result" aria-live="polite">
+      <h2 class="result-title">{{ result.playlist_name }}</h2>
+      <dl class="stats">
+        <div><dt>In the playlist</dt><dd class="num">{{ result.total_tracks }}</dd></div>
+        <div><dt>Matched</dt><dd class="num ok">{{ result.matched_tracks }}</dd></div>
+        <div><dt>Not in your library</dt><dd class="num">{{ result.unmatched_tracks }}</dd></div>
+      </dl>
       <div v-if="result.unmatched_samples?.length" class="unmatched">
-        <p>Tracks not in your library:</p>
+        <p>Some of the songs not in your library. Add them on the Import page to include them next time.</p>
         <ul>
           <li v-for="(track, i) in result.unmatched_samples" :key="i">{{ track }}</li>
         </ul>
       </div>
-      <router-link to="/playlists" class="view-btn">View Playlists →</router-link>
-    </div>
+      <div class="result-actions">
+        <router-link to="/playlists" class="btn btn-primary">See your playlists</router-link>
+        <router-link to="/import" class="btn btn-secondary">Add missing songs</router-link>
+      </div>
+    </section>
   </section>
 </template>
 
 <style scoped>
-.page { max-width: 800px; margin: auto; }
-.heading { margin-bottom: 28px; }
-.eyebrow { margin: 0 0 8px; color: #f5b942; font-size: 10px; font-weight: 800; letter-spacing: .14em; }
-.heading h1 { margin: 0; font-size: clamp(30px, 5vw, 44px); letter-spacing: -.055em; }
-.heading p { margin: 10px 0 0; color: #8e97a6; font-size: 14px; }
+.page { max-width: 820px; margin: auto; }
+.heading { display: grid; gap: 10px; margin-bottom: 24px; }
+.url-form { display: flex; gap: 10px; }
+.url-form .input-text { flex: 1; }
+.alert-error { margin-top: 16px; }
 
-.url-form {
-  display: flex; gap: 12px; padding: 16px;
-  border: 1px solid rgba(255,255,255,.08); border-radius: 12px;
-  background: rgba(255,255,255,.035);
-}
-.url-form:focus-within { border-color: #f5b942; box-shadow: 0 0 0 3px rgba(245,185,66,.13); }
-.url-form input {
-  flex: 1; height: 46px; border: 0; outline: 0; background: transparent;
-  color: #f4f5f7; font: inherit; font-size: 14px;
-}
-.url-form input::placeholder { color: #687180; }
-.url-form button {
-  padding: 10px 20px; border: 0; border-radius: 9px;
-  background: #f5b942; color: #17191d; font-size: 13px; font-weight: 800;
-  cursor: pointer; transition: .2s;
-}
-.url-form button:hover { background: #ffd36d; }
-.url-form button:disabled { opacity: .5; cursor: wait; }
+.result { display: grid; gap: 18px; margin-top: 24px; padding: 22px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
+.result-title { font: 600 1.25rem var(--font-display); letter-spacing: -0.02em; }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.stats div { display: grid; gap: 4px; }
+.stats dt { color: var(--muted); font: 500 0.68rem var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; }
+.stats dd { font-size: 1.6rem; }
+.stats .ok { color: var(--ok); }
+.unmatched p { color: var(--muted); font-size: 0.88rem; margin-bottom: 8px; }
+.unmatched ul { list-style: none; display: grid; }
+.unmatched li { padding: 6px 0; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
+.result-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
-.error-banner {
-  margin: 16px 0; padding: 10px 14px;
-  border: 1px solid rgba(248,113,113,.3); border-radius: 10px;
-  background: rgba(248,113,113,.08); color: #f87171; font-size: 12px;
+@media (max-width: 560px) {
+  .url-form { flex-direction: column; }
+  .stats { grid-template-columns: 1fr; }
 }
-
-.result-card {
-  margin-top: 24px; padding: 24px;
-  border: 1px solid rgba(52,211,153,.3); border-radius: 12px;
-  background: rgba(52,211,153,.06);
-}
-.result-card h3 { margin: 0 0 16px; font-size: 18px; }
-
-.stats { display: flex; gap: 20px; margin-bottom: 16px; }
-.stat { text-align: center; }
-.stat-num { display: block; font-size: 28px; font-weight: 800; color: #f4f5f7; }
-.stat-label { font-size: 11px; color: #8e97a6; }
-.stat.matched .stat-num { color: #34d399; }
-.stat.unmatched .stat-num { color: #f87171; }
-
-.unmatched { margin-top: 12px; }
-.unmatched p { color: #8e97a6; font-size: 12px; margin: 0 0 8px; }
-.unmatched ul { list-style: none; padding: 0; margin: 0; }
-.unmatched li { padding: 4px 0; color: #687180; font-size: 12px; border-bottom: 1px solid rgba(255,255,255,.05); }
-
-.view-btn {
-  display: inline-block; margin-top: 16px; padding: 10px 16px;
-  border: 1px solid #f5b942; border-radius: 9px;
-  background: rgba(245,185,66,.13); color: #f5b942;
-  font-size: 12px; font-weight: 800; text-decoration: none; transition: .2s;
-}
-.view-btn:hover { background: rgba(245,185,66,.25); }
 </style>

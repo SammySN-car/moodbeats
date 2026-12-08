@@ -1,16 +1,24 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import client from '../../../api/client'
 import { usePlayer } from '../../../shared/composables/usePlayer'
+import { useAlbumArt } from '../../../shared/composables/useAlbumArt'
 
 const route = useRoute()
-const { playTrack, toggleSave, setQueue } = usePlayer()
+const { playTrack, toggleSave, setQueue, playerState } = usePlayer()
+const { getArtFallback } = useAlbumArt()
 
 const song = ref(null)
 const loading = ref(true)
 const error = ref('')
 const albumArt = ref(null)
+
+const KNOWN_MOODS = ['euphoric', 'chill', 'sad', 'energetic', 'romantic']
+const moodKey = computed(() => {
+  const m = (song.value?.mood || '').toLowerCase()
+  return KNOWN_MOODS.includes(m) ? m : 'neutral'
+})
 
 function formatDuration(sec) {
   if (!sec) return ''
@@ -19,12 +27,46 @@ function formatDuration(sec) {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
+// Measured audio features as 0-100 bars; anything missing is listed once as "not measured".
+const FEATURES = [
+  ['energy', 'Energy'], ['valence', 'Valence'], ['danceability', 'Danceability'],
+  ['acousticness', 'Acousticness'], ['instrumentalness', 'Instrumentalness'],
+  ['speechiness', 'Speechiness'], ['liveness', 'Liveness'], ['mood_confidence', 'Mood confidence'],
+]
+// Songs that were never analysed keep valence and energy at exactly 0.5.
+const analysed = computed(() => {
+  const s = song.value
+  return s && typeof s.valence === 'number' && typeof s.energy === 'number' && !(s.valence === 0.5 && s.energy === 0.5)
+})
+
+// Before analysis these three hold the 0.5 placeholder; showing it as 50% would be invented.
+const PLACEHOLDER_FEATURES = ['energy', 'valence', 'danceability']
+function isMeasured(key) {
+  const v = song.value?.[key]
+  if (typeof v !== 'number') return false
+  return analysed.value || !(PLACEHOLDER_FEATURES.includes(key) && v === 0.5)
+}
+const measured = computed(() => FEATURES
+  .filter(([key]) => isMeasured(key))
+  .map(([key, label]) => ({ key, label, pct: Math.round(song.value[key] * 100) })))
+const notMeasured = computed(() => FEATURES
+  .filter(([key]) => !isMeasured(key))
+  .map(([, label]) => label.toLowerCase()))
+
+const sentiment = computed(() => {
+  const v = song.value?.lyrics_sentiment
+  if (typeof v !== 'number' || v === 0) return null
+  return `${v > 0 ? '+' : ''}${Math.round(v * 100)}`
+})
+
+const isPlaying = (mode) => playerState.currentTrack?.id === song.value?.id && playerState.isPlaying && playerState.mode === mode
+
 async function fetchSong() {
   try {
     const res = await client.get(`/songs/${route.params.id}`)
     song.value = res.data
   } catch {
-    error.value = 'Failed to load song'
+    error.value = 'This song could not be loaded. It may have been removed from your library.'
   } finally {
     loading.value = false
   }
@@ -33,9 +75,7 @@ async function fetchSong() {
 async function fetchAlbumArt() {
   if (!song.value) return
   try {
-    const res = await client.get('/songs/album-art', {
-      params: { title: song.value.title, artist: song.value.artist || '' }
-    })
+    const res = await client.get('/songs/album-art', { params: { title: song.value.title, artist: song.value.artist || '' } })
     albumArt.value = res.data?.album_art_url || null
   } catch {
     albumArt.value = null
@@ -45,31 +85,12 @@ async function fetchAlbumArt() {
 async function handleSave() {
   if (!song.value) return
   const res = await toggleSave(song.value)
-  if (res) {
-    song.value.saved = !song.value.saved
-  }
+  if (res) song.value.saved = !song.value.saved
 }
 
-const gradients = [
-  'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-  'linear-gradient(135deg, #f093fb 0%, #f5576c 100%)',
-  'linear-gradient(135deg, #4facfe 0%, #00f2fe 100%)',
-  'linear-gradient(135deg, #43e97b 0%, #38f9d7 100%)',
-  'linear-gradient(135deg, #fa709a 0%, #fee140 100%)',
-  'linear-gradient(135deg, #a18cd1 0%, #fbc2eb 100%)',
-  'linear-gradient(135deg, #fccb90 0%, #d57eeb 100%)',
-  'linear-gradient(135deg, #e0c3fc 0%, #8ec5fc 100%)',
-  'linear-gradient(135deg, #f5576c 0%, #ff6a88 100%)',
-  'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-]
-
-function getArtGradient(title) {
-  if (!title) return gradients[0]
-  let hash = 0
-  for (let i = 0; i < title.length; i++) {
-    hash = title.charCodeAt(i) + ((hash << 5) - hash)
-  }
-  return gradients[Math.abs(hash) % gradients.length]
+function play(mode) {
+  setQueue([song.value], 0)
+  playTrack(song.value, mode)
 }
 
 onMounted(async () => {
@@ -80,206 +101,144 @@ onMounted(async () => {
 
 <template>
   <section class="song-detail">
-    <button class="back-btn" @click="$router.back()">← Back to Library</button>
+    <button class="btn btn-secondary btn-sm back" type="button" @click="$router.back()">← Back</button>
 
-    <div v-if="loading" class="detail-loading">
-      <div class="spinner"></div>
-    </div>
+    <div v-if="loading" class="loading" aria-busy="true">Loading song…</div>
 
-    <div v-else-if="error" class="error-banner">{{ error }}</div>
+    <p v-else-if="error" class="alert-error" role="alert">{{ error }}</p>
 
     <div v-else-if="song" class="detail-grid">
-      <div class="art-section">
-        <div class="art-container">
-          <img v-if="albumArt" :src="albumArt" :alt="song.title" class="album-art">
-          <div v-else class="art-fallback" :style="{ background: getArtGradient(song.title) }">
-            {{ song.title?.charAt(0) || 'M' }}
-          </div>
+      <div class="art-col">
+        <div class="art" :style="albumArt ? null : { background: getArtFallback(song.title) }">
+          <img v-if="albumArt" :src="albumArt" :alt="`Cover of ${song.title}`">
+          <span v-else aria-hidden="true">{{ song.title?.charAt(0) || 'M' }}</span>
         </div>
         <div class="play-actions">
-          <button class="play-btn preview-btn" @click="setQueue([song], 0); playTrack(song, 'preview')">🎧 Preview</button>
-          <button class="play-btn full-btn" @click="setQueue([song], 0); playTrack(song, 'full')">🎵 Full Song</button>
-          <button class="play-btn save-btn" :class="{ saved: song.saved }" @click="handleSave">
-            {{ song.saved ? '♥ Saved' : '♡ Save' }}
+          <button class="btn btn-primary" type="button" @click="play('preview')">{{ isPlaying('preview') ? 'Pause' : 'Play preview' }}</button>
+          <button class="btn btn-secondary" type="button" @click="play('full')">{{ isPlaying('full') ? 'Pause' : 'Full song' }}</button>
+          <button class="btn btn-secondary save" type="button" :class="{ saved: song.saved }" :aria-pressed="!!song.saved" @click="handleSave">
+            {{ song.saved ? 'Saved' : 'Save' }}
           </button>
         </div>
       </div>
 
-      <div class="info-section">
-        <h1>{{ song.title }}</h1>
-        <p class="artist">{{ song.artist }}</p>
+      <div class="info">
+        <header class="info-head">
+          <span v-if="song.mood" class="badge" :class="`badge-${moodKey}`">{{ song.mood }}</span>
+          <h1 class="title">{{ song.title }}</h1>
+          <p class="artist">{{ song.artist }}</p>
+        </header>
 
-        <div class="metadata-grid">
-          <div class="meta-card">
-            <span class="meta-label">Mood</span>
-            <span class="meta-value"><b class="badge">{{ song.mood || 'Unknown' }}</b></span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Genre</span>
-            <span class="meta-value">{{ song.genre || '—' }}</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Duration</span>
-            <span class="meta-value">{{ formatDuration(song.duration_sec) }}</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Tempo</span>
-            <span class="meta-value">{{ song.tempo || '—' }} BPM</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Energy</span>
-            <span class="meta-value">{{ song.energy != null ? (song.energy * 100).toFixed(0) : '—' }}%</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Danceability</span>
-            <span class="meta-value">{{ song.danceability != null ? (song.danceability * 100).toFixed(0) : '—' }}%</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Valence</span>
-            <span class="meta-value">{{ song.valence != null ? (song.valence * 100).toFixed(0) : '—' }}%</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Acousticness</span>
-            <span class="meta-value">{{ song.acousticness != null ? (song.acousticness * 100).toFixed(0) : '—' }}%</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Instrumentalness</span>
-            <span class="meta-value">{{ song.instrumentalness != null ? (song.instrumentalness * 100).toFixed(0) : '—' }}%</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Speechiness</span>
-            <span class="meta-value">{{ song.speechiness != null ? (song.speechiness * 100).toFixed(0) : '—' }}%</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Liveness</span>
-            <span class="meta-value">{{ song.liveness != null ? (song.liveness * 100).toFixed(0) : '—' }}%</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Mood Confidence</span>
-            <span class="meta-value">{{ song.mood_confidence != null ? (song.mood_confidence * 100).toFixed(0) : '—' }}%</span>
-          </div>
-          <div class="meta-card">
-            <span class="meta-label">Lyrics Sentiment</span>
-            <span class="meta-value">{{ song.lyrics_sentiment != null ? ((song.lyrics_sentiment > 0 ? '+' : '') + (song.lyrics_sentiment * 100).toFixed(0) + '%') : '—' }}</span>
+        <dl class="facts">
+          <div v-if="song.genre"><dt>Genre</dt><dd>{{ song.genre }}</dd></div>
+          <div v-if="song.duration_sec"><dt>Length</dt><dd class="num">{{ formatDuration(song.duration_sec) }}</dd></div>
+          <div v-if="song.tempo"><dt>Tempo</dt><dd class="num">{{ Math.round(song.tempo) }} BPM</dd></div>
+          <div v-if="sentiment"><dt>Lyrics sentiment</dt><dd class="num">{{ sentiment }}</dd></div>
+          <div><dt>Plays</dt><dd class="num">{{ song.play_count || 0 }}</dd></div>
+          <div><dt>Skips</dt><dd class="num">{{ song.skip_count || 0 }}</dd></div>
+          <div v-if="song.total_listen_sec"><dt>Listened</dt><dd class="num">{{ formatDuration(song.total_listen_sec) }}</dd></div>
+          <div v-if="song.last_played_at"><dt>Last played</dt><dd>{{ new Date(song.last_played_at).toLocaleDateString() }}</dd></div>
+        </dl>
+
+        <div class="analysis">
+          <figure class="spot">
+            <div class="spot-plane" :class="{ empty: !analysed }">
+              <span
+                v-if="analysed"
+                class="spot-dot"
+                :class="`d-${moodKey}`"
+                :style="{ left: song.valence * 100 + '%', top: (1 - song.energy) * 100 + '%' }"
+              ></span>
+              <span v-else class="spot-empty">Not analysed yet</span>
+            </div>
+            <figcaption>Where it sits: valence → , energy ↑</figcaption>
+          </figure>
+
+          <div class="features">
+            <h2 class="features-title">Audio features</h2>
+            <ul v-if="measured.length" class="bars">
+              <li v-for="f in measured" :key="f.key">
+                <span class="bar-label">{{ f.label }}</span>
+                <span class="bar"><span :style="{ width: f.pct + '%' }"></span></span>
+                <span class="num bar-pct">{{ f.pct }}</span>
+              </li>
+            </ul>
+            <p v-if="notMeasured.length" class="not-measured">Not measured: {{ notMeasured.join(', ') }}.</p>
           </div>
         </div>
 
-        <div class="stats-row">
-          <div class="stat">
-            <span class="stat-value">{{ song.play_count || 0 }}</span>
-            <span class="stat-label">Plays</span>
-          </div>
-          <div class="stat">
-            <span class="stat-value">{{ song.skip_count || 0 }}</span>
-            <span class="stat-label">Skips</span>
-          </div>
-          <div class="stat">
-            <span class="stat-value">{{ formatDuration(song.total_listen_sec) }}</span>
-            <span class="stat-label">Listened</span>
-          </div>
-          <div v-if="song.last_played_at" class="stat">
-            <span class="stat-value">{{ new Date(song.last_played_at).toLocaleDateString() }}</span>
-            <span class="stat-label">Last Played</span>
-          </div>
-        </div>
-
-        <a v-if="song.spotify_url" :href="song.spotify_url" target="_blank" rel="noopener" class="spotify-link">
-          Open in Spotify →
-        </a>
+        <a v-if="song.spotify_url" :href="song.spotify_url" target="_blank" rel="noopener noreferrer" class="btn btn-secondary spotify">Open in Spotify ↗</a>
       </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.song-detail { max-width: 1100px; margin: auto; padding: 0 0 40px; }
+.song-detail { max-width: 1100px; margin: auto; padding-bottom: 40px; }
+.back { margin-bottom: 28px; }
+.loading { padding: 100px 0; text-align: center; color: var(--muted); }
 
-.back-btn {
-  background: transparent;
-  border: 1px solid rgba(255,255,255,.08);
-  border-radius: 8px;
-  padding: 8px 16px;
-  color: #8e97a6;
-  font-size: 13px;
-  cursor: pointer;
-  transition: .2s;
-  margin-bottom: 32px;
+.detail-grid { display: grid; grid-template-columns: minmax(0, 340px) minmax(0, 1fr); gap: 44px; align-items: start; }
+
+.art-col { position: sticky; top: 88px; display: grid; gap: 16px; }
+.art { aspect-ratio: 1; overflow: hidden; border-radius: var(--r-xl); display: grid; place-items: center; color: var(--text); font: 600 5rem var(--font-display); }
+.art img { width: 100%; height: 100%; object-fit: cover; }
+.play-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.play-actions .btn { flex: 1 1 auto; }
+.save.saved { border-color: var(--mood-romantic); color: var(--mood-romantic); }
+
+.info { display: grid; gap: 28px; min-width: 0; }
+.info-head { display: grid; gap: 10px; justify-items: start; }
+.title { font: 600 clamp(1.7rem, 3.6vw, 2.6rem)/1.08 var(--font-display); letter-spacing: -0.025em; }
+.artist { color: var(--muted); font-size: 1.1rem; }
+
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 16px 20px; padding: 18px 0; border-block: 1px solid var(--line); }
+.facts div { display: grid; gap: 4px; }
+.facts dt { color: var(--faint); font: 500 0.68rem var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; }
+.facts dd { font-weight: 600; text-transform: capitalize; }
+.facts dd.num { text-transform: none; }
+
+.analysis { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 28px; align-items: start; }
+.spot { margin: 0; display: grid; gap: 8px; }
+.spot-plane {
+  position: relative;
+  aspect-ratio: 1;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background:
+    linear-gradient(var(--line-strong), var(--line-strong)) 50% 0 / 1px 100% no-repeat,
+    linear-gradient(var(--line-strong), var(--line-strong)) 0 50% / 100% 1px no-repeat,
+    var(--surface);
 }
-.back-btn:hover { border-color: #f5b942; color: #f5b942; }
+.spot-dot { position: absolute; width: 16px; height: 16px; border-radius: 50%; transform: translate(-50%, -50%); box-shadow: 0 0 0 4px var(--bg); }
+.spot-plane.empty { display: grid; place-items: center; background: var(--surface); }
+.spot-empty { padding: 4px 8px; border-radius: var(--r-sm); background: var(--surface); color: var(--muted); font-size: 0.8rem; }
+.spot figcaption { color: var(--faint); font: 400 0.68rem var(--font-mono); }
+.d-euphoric { background: var(--mood-euphoric); }
+.d-chill { background: var(--mood-chill); }
+.d-sad { background: var(--mood-sad); }
+.d-energetic { background: var(--mood-energetic); }
+.d-romantic { background: var(--mood-romantic); }
+.d-neutral { background: var(--mood-neutral); }
 
-.detail-loading { display: grid; place-items: center; padding: 120px 0; }
-.spinner { width: 28px; height: 28px; border: 2px solid rgba(255,255,255,.1); border-top-color: #f5b942; border-radius: 50%; animation: spin .6s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
+.features { display: grid; gap: 14px; }
+.features-title { font: 600 0.72rem/1 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.bars { list-style: none; display: grid; gap: 10px; }
+.bars li { display: grid; grid-template-columns: 130px 1fr 32px; gap: 12px; align-items: center; font-size: 0.88rem; }
+.bar { height: 6px; border-radius: var(--r-full); background: var(--surface-3); overflow: hidden; }
+.bar span { display: block; height: 100%; border-radius: inherit; background: var(--text); }
+.bar-pct { text-align: right; color: var(--muted); font-size: 0.72rem; }
+.not-measured { color: var(--faint); font-size: 0.82rem; }
 
-.error-banner { padding: 10px 14px; border: 1px solid rgba(248,113,113,.3); border-radius: 10px; background: rgba(248,113,113,.08); color: #f87171; font-size: 12px; }
+.spotify { justify-self: start; }
 
-.detail-grid { display: grid; grid-template-columns: 340px 1fr; gap: 48px; align-items: start; }
-
-.art-section { position: sticky; top: 24px; }
-.art-container { width: 100%; aspect-ratio: 1; border-radius: 16px; overflow: hidden; margin-bottom: 20px; }
-.album-art { width: 100%; height: 100%; object-fit: cover; }
-.art-fallback {
-  width: 100%; height: 100%;
-  display: grid; place-items: center;
-  color: #fff; font-size: 80px; font-weight: 800;
+@media (max-width: 860px) {
+  .detail-grid { grid-template-columns: 1fr; gap: 28px; }
+  .art-col { position: static; max-width: 360px; }
+  .analysis { grid-template-columns: 1fr; }
+  .spot { max-width: 220px; }
 }
-
-.play-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-.play-btn {
-  flex: 1;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid rgba(255,255,255,.08);
-  background: rgba(255,255,255,.04);
-  color: #f4f5f7;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: .2s;
-}
-.play-btn:hover { background: rgba(255,255,255,.08); }
-.preview-btn:hover { border-color: #f5b942; color: #f5b942; }
-.full-btn:hover { border-color: #43e97b; color: #43e97b; }
-.save-btn:hover { border-color: #f87171; color: #f87171; }
-.save-btn.saved { color: #f5b942; border-color: #f5b942; }
-
-.info-section h1 { margin: 0; font-size: clamp(26px, 4vw, 38px); letter-spacing: -.04em; color: #f4f5f7; }
-.artist { margin: 6px 0 28px; color: #8e97a6; font-size: 16px; }
-
-.metadata-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; margin-bottom: 28px; }
-.meta-card {
-  padding: 12px 14px;
-  border: 1px solid rgba(255,255,255,.06);
-  border-radius: 10px;
-  background: rgba(255,255,255,.03);
-}
-.meta-label { display: block; color: #687180; font-size: 10px; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 4px; }
-.meta-value { display: block; color: #f4f5f7; font-size: 14px; font-weight: 600; }
-.badge { padding: 3px 8px; border-radius: 99px; background: rgba(245,185,66,.13); color: #f5b942; font-size: 11px; font-weight: 600; }
-
-.stats-row { display: flex; gap: 20px; padding: 20px 0; border-top: 1px solid rgba(255,255,255,.06); margin-bottom: 20px; }
-.stat { display: flex; flex-direction: column; gap: 2px; }
-.stat-value { color: #f4f5f7; font-size: 18px; font-weight: 700; }
-.stat-label { color: #687180; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
-
-.spotify-link {
-  display: inline-block;
-  padding: 12px 20px;
-  border-radius: 10px;
-  background: #1db954;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 700;
-  text-decoration: none;
-  transition: .2s;
-}
-.spotify-link:hover { background: #1ed760; }
-
-@media (max-width: 768px) {
-  .detail-grid { grid-template-columns: 1fr; gap: 32px; }
-  .art-section { position: static; }
-  .art-container { max-width: 320px; margin: 0 auto 20px; }
-  .play-actions { justify-content: center; }
-  .metadata-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+@media (max-width: 480px) {
+  .bars li { grid-template-columns: 108px 1fr 30px; }
 }
 </style>

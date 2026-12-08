@@ -1,5 +1,5 @@
 <template>
-  <section v-if="track" class="player" aria-label="Now playing">
+  <section v-if="track" class="player" :class="`mood-${moodKey}`" aria-label="Now playing">
     <div class="player-inner">
       <div class="track-info">
         <button class="art-button" type="button" aria-label="Open track details" @click="$router.push(`/library/${track.id}`)">
@@ -17,7 +17,7 @@
         <div class="track-copy">
           <strong>{{ track.title || 'Untitled track' }}</strong>
           <span>{{ track.artist || 'Unknown artist' }}</span>
-          <span class="mode-badge">{{ mode === 'full' ? 'Full Song' : '30s Preview' }}</span>
+          <span class="mode-badge">{{ mode === 'full' ? 'Full song' : '30-second preview' }}<template v-if="track.mood"> · {{ track.mood }}</template></span>
         </div>
       </div>
 
@@ -45,9 +45,8 @@
       </div>
 
       <div class="player-actions">
-        <button class="mode-toggle" type="button" @click="emit('toggle-mode', mode === 'preview' ? 'full' : 'preview')" :title="mode === 'preview' ? 'Switch to Full Song' : 'Switch to 30s Preview'">
-          <span v-if="mode === 'preview'">🎧 30s</span>
-          <span v-else>🎵 Full</span>
+        <button class="mode-toggle" type="button" @click="emit('toggle-mode', mode === 'preview' ? 'full' : 'preview')">
+          {{ mode === 'preview' ? 'Play full song' : 'Back to preview' }}
         </button>
 
         <button class="control-button volume-button" type="button" :aria-label="muted ? 'Unmute' : 'Mute'" @click="emit('toggle-mute')">
@@ -65,8 +64,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
-import client from '../../../api/client'
+import { ref, watch, computed } from 'vue'
 import { useAlbumArt } from '../../../shared/composables/useAlbumArt'
 
 const { fetchAlbumArt, getAlbumArt, getArtFallback } = useAlbumArt()
@@ -95,7 +93,13 @@ const emit = defineEmits([
 
 // Album art from shared cache
 const albumArt = ref(null)
-const artGradient = ref('linear-gradient(135deg, #667eea 0%, #764ba2 100%)')
+const artGradient = ref(getArtFallback(''))
+
+const KNOWN_MOODS = ['euphoric', 'chill', 'sad', 'energetic', 'romantic']
+const moodKey = computed(() => {
+  const m = (props.track?.mood || '').toLowerCase()
+  return KNOWN_MOODS.includes(m) ? m : 'neutral'
+})
 
 watch(() => props.track, (t) => {
   if (!t) return
@@ -113,161 +117,71 @@ const formatTime = (seconds) => {
 
 <style scoped>
 .player {
+  --mood: var(--mood-neutral);
   position: fixed;
   z-index: 40;
   right: 0;
   bottom: 0;
   left: 0;
-  padding: 12px 22px 16px;
-  border-top: 1px solid rgba(255, 255, 255, 0.11);
-  background: rgba(17, 20, 25, 0.84);
-  box-shadow: 0 -18px 55px rgba(0, 0, 0, 0.3);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  padding: 12px 22px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: inset 0 3px 0 var(--mood);
 }
+.mood-euphoric { --mood: var(--mood-euphoric); }
+.mood-chill { --mood: var(--mood-chill); }
+.mood-sad { --mood: var(--mood-sad); }
+.mood-energetic { --mood: var(--mood-energetic); }
+.mood-romantic { --mood: var(--mood-romantic); }
 
 .player-inner {
   max-width: 1440px;
-  min-height: 64px;
+  min-height: 60px;
   margin: auto;
   display: grid;
-  grid-template-columns:
-    minmax(220px, 1fr)
-    minmax(300px, 1.25fr)
-    minmax(220px, 1fr);
+  grid-template-columns: minmax(200px, 1fr) minmax(280px, 1.3fr) minmax(200px, 1fr);
   align-items: center;
-  gap: 26px;
+  gap: 24px;
 }
 
-.track-info {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
+.track-info { min-width: 0; display: flex; align-items: center; gap: 12px; }
 .art-button {
-  position: relative;
   width: 52px;
   height: 52px;
   flex: none;
   padding: 0;
   overflow: hidden;
   border: 0;
-  border-radius: 10px;
-  background: linear-gradient(145deg, #424d5d, #d18b41);
-  color: #fff;
+  border-radius: var(--r-sm);
+  background: var(--surface-3);
+  color: var(--text);
   cursor: pointer;
 }
+.art-button img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.art-fallback { width: 100%; height: 100%; display: grid; place-items: center; font: 600 1.2rem var(--font-display); }
 
-.art-button img {
-  width: 100%;
-  height: 100%;
-  display: block;
-  object-fit: cover;
-}
+.track-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.track-copy strong, .track-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.track-copy strong { color: var(--text); font-size: 0.92rem; font-weight: 600; }
+.track-copy span { color: var(--muted); font-size: 0.8rem; }
+.mode-badge { font: 400 0.68rem var(--font-mono) !important; color: var(--faint) !important; }
 
-.art-fallback {
-  width: 100%;
-  height: 100%;
-  display: grid;
-  place-items: center;
-  font-size: 20px;
-  font-weight: 800;
-}
-
-.art-overlay {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: rgba(0, 0, 0, 0.45);
-  opacity: 0;
-  transition: opacity 0.2s;
-}
-
-.art-button:hover .art-overlay {
-  opacity: 1;
-}
-
-.art-overlay svg {
-  width: 20px;
-  fill: #fff;
-  stroke: none;
-}
-
-.track-copy {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.track-copy strong,
-.track-copy span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.track-copy strong {
-  color: #f4f5f7;
-  font-size: 13px;
-  font-weight: 650;
-}
-
-.track-copy span {
-  color: #8e97a6;
-  font-size: 11px;
-}
-
-.mode-badge {
-  display: inline-block;
-  margin-top: 3px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(245, 185, 66, 0.15);
-  color: #f5b942;
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: .05em;
-}
-
-.mode-toggle {
-  padding: 6px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.05);
-  color: #8e97a6;
-  font-size: 11px;
-  cursor: pointer;
-  transition: .2s;
-}
-.mode-toggle:hover {
-  border-color: #f5b942;
-  color: #f5b942;
-}
+.transport { display: flex; flex-direction: column; gap: 6px; }
+.transport-buttons { display: flex; align-items: center; justify-content: center; gap: 10px; }
 
 .control-button {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 1px solid transparent;
-  border-radius: 10px;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--r-md);
   background: transparent;
-  color: #8e97a6;
+  color: var(--muted);
   cursor: pointer;
-  transition: 0.2s ease;
 }
-
-.control-button:hover {
-  color: #f4f5f7;
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.control-button svg,
-.play-button svg {
+.control-button:hover { color: var(--text); background: var(--surface-3); }
+.control-button svg, .play-button svg {
   width: 18px;
   height: 18px;
   fill: none;
@@ -277,117 +191,48 @@ const formatTime = (seconds) => {
   stroke-linejoin: round;
 }
 
-.transport {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.transport-buttons {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-}
-
 .play-button {
-  width: 38px;
-  height: 38px;
+  width: 42px;
+  height: 42px;
   display: grid;
   place-items: center;
   border: 0;
   border-radius: 50%;
-  background: #f5b942;
-  color: #17191d;
-  cursor: pointer;
-  transition: transform 0.2s, background 0.2s;
-}
-
-.play-button:hover {
-  background: #ffd36d;
-  transform: scale(1.06);
-}
-
-.play-button svg {
-  width: 17px;
-  height: 17px;
-  stroke-width: 2.1;
-}
-
-.progress-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  color: #77808e;
-  font-size: 10px;
-}
-
-.progress,
-.volume {
-  height: 4px;
-  flex: 1;
-  accent-color: #f5b942;
+  background: var(--action);
+  color: var(--action-ink);
   cursor: pointer;
 }
+.play-button:hover { background: #ffffff; }
+.play-button svg { stroke-width: 2.2; }
 
-.player-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 7px;
-}
+.progress-row { display: flex; align-items: center; gap: 10px; color: var(--faint); font: 400 0.68rem var(--font-mono); }
+.progress, .volume { height: 4px; flex: 1; accent-color: var(--text); cursor: pointer; }
 
-.volume {
-  max-width: 90px;
+.player-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.mode-toggle {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-full);
+  background: transparent;
+  color: var(--text);
+  font: 500 0.76rem var(--font);
+  white-space: nowrap;
+  cursor: pointer;
 }
+.mode-toggle:hover { background: var(--surface-3); }
+.volume { max-width: 90px; }
 
 @media (max-width: 760px) {
-  .player {
-    padding: 10px 14px 13px;
-  }
-
-  .player-inner {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px 14px;
-  }
-
-  .track-info {
-    width: 100%;
-  }
-
-  .transport {
-    min-width: 185px;
-    flex: 1;
-  }
-
-  .player-actions {
-    flex: 0 0 auto;
-  }
-
-  .volume-button,
-  .volume {
-    display: none;
-  }
+  .player { padding: 10px 12px 12px; }
+  .player-inner { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+  .track-info { width: 100%; }
+  .transport { min-width: 180px; flex: 1; }
+  .player-actions { flex: 0 0 auto; }
+  .volume-button, .volume { display: none; }
 }
-
 @media (max-width: 420px) {
-  .progress-row {
-    gap: 5px;
-  }
-
-  .player-actions {
-    flex: 0 0 auto;
-    gap: 4px;
-  }
-
-  .volume-button,
-  .volume {
-    display: none;
-  }
-
-  .transport {
-    width: 100%;
-  }
+  .transport { width: 100%; }
+  .mode-toggle { padding: 0 10px; }
 }
 </style>

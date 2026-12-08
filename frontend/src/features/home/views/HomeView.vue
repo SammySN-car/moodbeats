@@ -6,8 +6,41 @@ import { usePlayer } from '../../../shared/composables/usePlayer'
 import { useAlbumArt } from '../../../shared/composables/useAlbumArt'
 
 const router = useRouter()
-const { playTrack, playFullTrack, playerState, setQueue } = usePlayer()
-const { fetchAlbumArt, getAlbumArt, getArtFallback: getArtGradient, fetchBatch } = useAlbumArt()
+const { playTrack, playerState, setQueue } = usePlayer()
+const { getAlbumArt, getArtFallback: getArtGradient, fetchBatch } = useAlbumArt()
+
+// The four moods sit in the four corners of the valence x energy plane.
+const MOODS = [
+  { key: 'energetic', label: 'Energetic', corner: 'top-left', hint: 'intense, darker' },
+  { key: 'euphoric', label: 'Euphoric', corner: 'top-right', hint: 'intense, bright' },
+  { key: 'sad', label: 'Sad', corner: 'bottom-left', hint: 'calm, darker' },
+  { key: 'chill', label: 'Chill', corner: 'bottom-right', hint: 'calm, bright' },
+]
+const SAMPLE_PER_MOOD = 120
+
+const recentlyPlayed = ref([])
+const points = ref([])
+const counts = ref({})
+const mapLoading = ref(true)
+
+const userName = computed(() => localStorage.getItem('userName') || 'Listener')
+const greeting = computed(() => {
+  const h = new Date().getHours()
+  if (h < 12) return 'Good morning'
+  if (h < 17) return 'Good afternoon'
+  return 'Good evening'
+})
+
+const totalSongs = computed(() => Object.values(counts.value).reduce((a, b) => a + b, 0))
+const moodShare = computed(() => MOODS.map(m => ({
+  ...m,
+  count: counts.value[m.key] || 0,
+  pct: totalSongs.value ? Math.round(((counts.value[m.key] || 0) / totalSongs.value) * 100) : 0,
+})))
+
+function formatCount(n) {
+  return new Intl.NumberFormat('en', { notation: n >= 10000 ? 'compact' : 'standard' }).format(n)
+}
 
 function formatDuration(sec) {
   if (!sec) return ''
@@ -16,55 +49,32 @@ function formatDuration(sec) {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-const recentlyPlayed = ref([])
-const recommendations = ref([])
-const loading = ref(true)
-
-const userName = computed(() => localStorage.getItem('userName') || 'Listener')
-
-const greeting = computed(() => {
-  const h = new Date().getHours()
-  if (h < 12) return 'Good morning'
-  if (h < 17) return 'Good afternoon'
-  return 'Good evening'
-})
-
-const timeEmoji = computed(() => {
-  const h = new Date().getHours()
-  if (h < 12) return '☀️'
-  if (h < 17) return '🌤️'
-  return '🌙'
-})
-
-const moodCards = [
-  { mood: 'euphoric', label: 'Euphoric', emoji: '🔥', gradient: 'linear-gradient(135deg, #f5576c 0%, #ff6a88 100%)', desc: 'High energy, positive vibes' },
-  { mood: 'chill', label: 'Chill', emoji: '🌊', gradient: 'linear-gradient(135deg, #4facfe 0%, #00f2fe 100%)', desc: 'Relax, study, lo-fi beats' },
-  { mood: 'sad', label: 'Sad', emoji: '🌧️', gradient: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)', desc: 'Melancholic, emotional' },
-  { mood: 'energetic', label: 'Energetic', emoji: '⚡', gradient: 'linear-gradient(135deg, #fa709a 0%, #fee140 100%)', desc: 'Workout, party, hype' },
-]
-
-async function loadHome() {
-  loading.value = true
+// The server returns a random sample of analysed songs per mood (id, valence, energy, mood).
+async function loadMap() {
+  mapLoading.value = true
   try {
-    // Load recently played
-    const recentRes = await client.get('/listening/history', { params: { limit: 8 } })
-    recentlyPlayed.value = recentRes.data.map(h => h.song || h).slice(0, 8)
-    fetchBatch(recentlyPlayed.value)
-
-    // Load top songs as suggestions (no playlist generation on home load)
-    try {
-      const recRes = await client.get('/songs', { params: { limit: 4, mood: 'euphoric' } })
-      if (recRes.data?.songs) {
-        recommendations.value = recRes.data.songs.slice(0, 4)
-        fetchBatch(recommendations.value)
-      }
-    } catch {
-      // Silently ignore — recommendations are optional
-    }
-  } catch (e) {
-    console.warn('Home load error:', e)
+    const [dist, sample] = await Promise.all([
+      client.get('/analytics/mood-distribution').catch(() => ({ data: {} })),
+      client.get('/analytics/mood-map', { params: { per_mood: SAMPLE_PER_MOOD } }).catch(() => ({ data: [] })),
+    ])
+    counts.value = dist.data || {}
+    points.value = (sample.data || []).map(s => ({ id: s.id, x: s.valence * 100, y: (1 - s.energy) * 100, mood: s.mood }))
   } finally {
-    loading.value = false
+    mapLoading.value = false
+  }
+}
+
+async function loadRecent() {
+  try {
+    const res = await client.get('/listening/history', { params: { limit: 12 } })
+    const seen = new Set()
+    recentlyPlayed.value = res.data
+      .map(h => h.song || h)
+      .filter(s => s && !seen.has(s.id) && seen.add(s.id))
+      .slice(0, 8)
+    fetchBatch(recentlyPlayed.value)
+  } catch (e) {
+    console.warn('Recently played could not be loaded:', e)
   }
 }
 
@@ -76,182 +86,237 @@ function isCurrentPlaying(song) {
   return playerState.currentTrack?.id === song.id && playerState.isPlaying
 }
 
-onMounted(loadHome)
+onMounted(() => {
+  loadMap()
+  loadRecent()
+})
 </script>
 
 <template>
   <section class="home">
-    <!-- Hero Greeting -->
-    <header class="hero">
-      <div class="hero-text">
-        <p class="eyebrow">{{ timeEmoji }} MOODBEATS</p>
-        <h1>{{ greeting }}, {{ userName }}</h1>
-        <p class="subcopy">What vibe are you feeling today?</p>
-      </div>
-      <div class="hero-visual" v-if="playerState.currentTrack">
-        <div class="now-playing-mini" @click="router.push('/discover')">
-          <div class="mini-art" :style="{ background: getArtGradient(playerState.currentTrack.title) }">
-            <img v-if="getAlbumArt(playerState.currentTrack)" :src="getAlbumArt(playerState.currentTrack)" alt="">
-            <span v-else>{{ playerState.currentTrack.title?.charAt(0) || '♪' }}</span>
-          </div>
-          <div class="mini-info">
-            <strong>{{ playerState.currentTrack.title }}</strong>
-            <span>{{ playerState.currentTrack.artist }}</span>
-          </div>
-          <div class="mini-eq">
-            <span></span><span></span><span></span>
-          </div>
-        </div>
-      </div>
+    <header class="page-head">
+      <p class="page-eyebrow">Home</p>
+      <h1 class="page-title">{{ greeting }}, {{ userName }}</h1>
+      <p class="page-lead">Your library on the mood map. Pick a corner to play that mood.</p>
     </header>
 
-    <!-- Mood Discovery Cards -->
-    <section class="mood-section">
-      <h2>Discover by Mood</h2>
-      <div class="mood-grid">
-        <button
-          v-for="card in moodCards"
-          :key="card.mood"
-          class="mood-card"
-          :style="{ background: card.gradient }"
-          @click="playMood(card.mood)"
-        >
-          <span class="mood-emoji">{{ card.emoji }}</span>
-          <div>
-            <strong>{{ card.label }}</strong>
-            <p>{{ card.desc }}</p>
-          </div>
-        </button>
-      </div>
-    </section>
+    <div class="home-grid">
+      <figure class="mood-map" :aria-busy="mapLoading">
+        <div class="plane">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img"
+               :aria-label="`${points.length} songs plotted by valence and energy`">
+            <line x1="50" y1="0" x2="50" y2="100" class="axis" />
+            <line x1="0" y1="50" x2="100" y2="50" class="axis" />
+            <circle
+              v-for="p in points"
+              :key="p.id"
+              :cx="p.x"
+              :cy="p.y"
+              r="0.85"
+              :class="`pt pt-${p.mood}`"
+            />
+          </svg>
 
-    <!-- Recently Played -->
-    <section v-if="recentlyPlayed.length" class="section">
-      <div class="section-header">
-        <h2>Recently Played</h2>
-        <button class="ghost" @click="router.push('/library')">See all</button>
+          <button
+            v-for="m in moodShare"
+            :key="m.key"
+            type="button"
+            class="corner"
+            :class="[`corner-${m.corner}`, `c-${m.key}`]"
+            @click="playMood(m.key)"
+          >
+            <span class="corner-name"><span class="dot" aria-hidden="true"></span>{{ m.label }}</span>
+            <span class="corner-meta">{{ m.hint }} · <span class="num">{{ formatCount(m.count) }}</span> songs</span>
+            <span class="corner-cta">Play {{ m.label.toLowerCase() }} →</span>
+          </button>
+
+          <p v-if="mapLoading" class="map-loading">Plotting your library…</p>
+        </div>
+        <figcaption class="axes">
+          <span class="axis-y">energy ↑</span>
+          <span class="axis-x">valence →</span>
+          <span class="axis-note">{{ points.length }} analysed songs shown</span>
+        </figcaption>
+      </figure>
+
+      <aside class="side">
+        <section class="side-block">
+          <h2 class="side-title">Your library</h2>
+          <p class="side-total"><span class="num">{{ totalSongs.toLocaleString('en') }}</span> songs</p>
+          <ul class="share">
+            <li v-for="m in moodShare" :key="m.key">
+              <span class="share-name"><span class="dot" :class="`d-${m.key}`"></span>{{ m.label }}</span>
+              <span class="share-bar"><span :class="`d-${m.key}`" :style="{ width: m.pct + '%' }"></span></span>
+              <span class="num share-pct">{{ m.pct }}%</span>
+            </li>
+          </ul>
+        </section>
+
+        <section class="side-block">
+          <h2 class="side-title">Not sure where you are?</h2>
+          <p class="side-copy">Describe the feeling in your own words and MoodBeats finds the spot on the map for you.</p>
+          <router-link class="btn btn-primary" to="/discover">Describe a feeling</router-link>
+        </section>
+
+        <section v-if="playerState.currentTrack" class="side-block now">
+          <h2 class="side-title">Now playing</h2>
+          <div class="now-row">
+            <div class="now-art" :style="{ background: getArtGradient(playerState.currentTrack.title) }">
+              <img v-if="getAlbumArt(playerState.currentTrack)" :src="getAlbumArt(playerState.currentTrack)" alt="">
+            </div>
+            <div class="now-copy">
+              <strong>{{ playerState.currentTrack.title }}</strong>
+              <span>{{ playerState.currentTrack.artist }}</span>
+            </div>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <section v-if="recentlyPlayed.length" class="recent">
+      <div class="recent-head">
+        <h2 class="section-title">Recently played</h2>
+        <router-link class="btn btn-secondary btn-sm" to="/library">Open library</router-link>
       </div>
-      <div class="scroll-row">
-        <article
+      <div class="recent-row">
+        <button
           v-for="(song, idx) in recentlyPlayed"
           :key="song.id"
+          type="button"
           class="recent-card"
           @click="setQueue(recentlyPlayed, idx); playTrack(song, 'preview')"
         >
-          <div class="cover" :class="{ playing: isCurrentPlaying(song) }">
-            <img v-if="getAlbumArt(song)" :src="getAlbumArt(song)" :alt="song.title" loading="lazy">
-            <div v-else class="cover-fallback" :style="{ background: getArtGradient(song.title) }">
-              {{ song.title?.charAt(0) || '♪' }}
-            </div>
-            <span class="play-overlay">▶</span>
-          </div>
+          <span class="cover" :class="{ playing: isCurrentPlaying(song) }">
+            <img v-if="getAlbumArt(song)" :src="getAlbumArt(song)" alt="" loading="lazy">
+            <span v-else class="cover-fallback" :style="{ background: getArtGradient(song.title) }">{{ song.title?.charAt(0) || '♪' }}</span>
+          </span>
           <strong>{{ song.title }}</strong>
-          <span>{{ song.artist }}</span>
-          <span v-if="song.duration_sec" class="recent-duration">{{ formatDuration(song.duration_sec) }}</span>
-        </article>
-      </div>
-    </section>
-
-    <!-- Quick Play Suggestions -->
-    <section class="section">
-      <div class="section-header">
-        <h2>Quick Play</h2>
-      </div>
-      <div class="quick-grid">
-        <button
-          v-for="(card, i) in moodCards"
-          :key="'qp-' + i"
-          class="quick-btn"
-          :style="{ background: card.gradient }"
-          @click="playMood(card.mood)"
-        >
-          <span>{{ card.emoji }}</span>
-          <span>{{ card.label }}</span>
+          <span class="artist">{{ song.artist }}<template v-if="song.duration_sec"> · <span class="num">{{ formatDuration(song.duration_sec) }}</span></template></span>
         </button>
       </div>
     </section>
-
-    <!-- Loading skeleton -->
-    <div v-if="loading" class="skeleton-grid">
-      <div v-for="n in 4" :key="n" class="skeleton-card">
-        <div class="skeleton art"></div>
-        <div class="skeleton line"></div>
-        <div class="skeleton short"></div>
-      </div>
-    </div>
   </section>
 </template>
 
 <style scoped>
 .home { max-width: 1240px; margin: auto; }
+.page-head { display: grid; gap: 10px; margin-bottom: 28px; }
 
-.hero { display: flex; align-items: center; justify-content: space-between; margin-bottom: 36px; gap: 24px; }
-.hero-text { flex: 1; }
-.eyebrow { margin: 0 0 8px; color: #f5b942; font-size: 11px; font-weight: 800; letter-spacing: .14em; }
-.hero h1 { margin: 0; font-size: clamp(28px, 5vw, 44px); letter-spacing: -.055em; }
-.subcopy { margin: 10px 0 0; color: #8e97a6; font-size: 14px; }
-
-.now-playing-mini { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 12px; background: rgba(255,255,255,.06); cursor: pointer; transition: .2s; }
-.now-playing-mini:hover { background: rgba(255,255,255,.1); }
-.mini-art { width: 48px; height: 48px; border-radius: 8px; display: grid; place-items: center; overflow: hidden; color: #fff; font-weight: 800; font-size: 18px; flex: none; }
-.mini-art img { width: 100%; height: 100%; object-fit: cover; }
-.mini-info { display: flex; flex-direction: column; gap: 2px; }
-.mini-info strong { color: #f4f5f7; font-size: 13px; }
-.mini-info span { color: #8e97a6; font-size: 11px; }
-.mini-eq { display: flex; align-items: end; gap: 2px; height: 20px; }
-.mini-eq span { width: 3px; background: #f5b942; border-radius: 2px; animation: eq 0.8s ease-in-out infinite alternate; }
-.mini-eq span:nth-child(1) { height: 60%; animation-delay: 0s; }
-.mini-eq span:nth-child(2) { height: 100%; animation-delay: 0.2s; }
-.mini-eq span:nth-child(3) { height: 40%; animation-delay: 0.4s; }
-@keyframes eq { from { height: 20%; } to { height: 100%; } }
-
-.mood-section { margin-bottom: 40px; }
-.mood-section h2, .section h2 { margin: 0 0 16px; font-size: 20px; letter-spacing: -.03em; }
-.mood-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-.mood-card { display: flex; align-items: center; gap: 14px; padding: 18px; border: 0; border-radius: 14px; color: #fff; text-align: left; cursor: pointer; transition: transform .2s, box-shadow .2s; }
-.mood-card:hover { transform: translateY(-3px); box-shadow: 0 8px 24px rgba(0,0,0,.3); }
-.mood-emoji { font-size: 32px; }
-.mood-card strong { display: block; font-size: 16px; margin: 0; }
-.mood-card p { margin: 4px 0 0; font-size: 12px; opacity: .85; }
-
-.section { margin-bottom: 40px; }
-.section-header { display: flex; justify-content: space-between; align-items: end; margin-bottom: 16px; }
-.ghost { border: 1px solid rgba(255,255,255,.08); padding: 6px 14px; border-radius: 8px; background: transparent; color: #8e97a6; font-size: 12px; cursor: pointer; transition: .2s; }
-.ghost:hover { border-color: #f5b942; color: #f5b942; }
-
-.scroll-row { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 8px; }
-.scroll-row::-webkit-scrollbar { height: 4px; }
-.scroll-row::-webkit-scrollbar-thumb { background: rgba(255,255,255,.1); border-radius: 4px; }
-.recent-card { flex: 0 0 160px; cursor: pointer; transition: .2s; }
-.recent-card:hover { transform: translateY(-2px); }
-.recent-card .cover { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; margin-bottom: 8px; }
-.recent-card .cover img, .recent-card .cover-fallback { width: 100%; height: 100%; object-fit: cover; }
-.recent-card .cover-fallback { display: grid; place-items: center; color: #fff; font-size: 36px; font-weight: 800; }
-.recent-card .cover.playing { outline: 2px solid #f5b942; }
-.play-overlay { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.4); color: #fff; font-size: 24px; opacity: 0; transition: .2s; }
-.recent-card:hover .play-overlay { opacity: 1; }
-.recent-card strong { display: block; overflow: hidden; font-size: 12px; color: #f4f5f7; text-overflow: ellipsis; white-space: nowrap; }
-.recent-card span { font-size: 11px; color: #8e97a6; }
-.recent-duration { font-size: 10px; color: #687180; }
-
-.quick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-.quick-btn { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border: 0; border-radius: 10px; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; transition: .2s; }
-.quick-btn:hover { transform: scale(1.02); }
-.quick-btn span:first-child { font-size: 20px; }
-
-.skeleton-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
-.skeleton-card { padding: 10px; }
-.skeleton { background: linear-gradient(90deg, rgba(255,255,255,.05), rgba(255,255,255,.12), rgba(255,255,255,.05)); background-size: 200% 100%; animation: shimmer 1.3s infinite; border-radius: 8px; }
-.skeleton.art { aspect-ratio: 1; border-radius: 10px; }
-.skeleton.line { width: 80%; height: 12px; margin: 10px 0 6px; }
-.skeleton.short { width: 50%; height: 10px; }
-@keyframes shimmer { to { background-position: -200% 0; } }
-
-@media (max-width: 800px) {
-  .mood-grid, .quick-grid, .skeleton-grid { grid-template-columns: repeat(2, 1fr); }
-  .hero { flex-direction: column; align-items: start; }
+.home-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr);
+  gap: 28px;
+  align-items: start;
 }
-@media (max-width: 480px) {
-  .mood-grid, .quick-grid { grid-template-columns: 1fr 1fr; }
+
+/* Signature: the mood plane */
+.mood-map { margin: 0; }
+.plane {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  max-height: 620px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  background:
+    linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 25% 25%,
+    linear-gradient(90deg, var(--line) 1px, transparent 1px) 0 0 / 25% 25%,
+    var(--surface);
+  overflow: hidden;
+}
+.plane svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.axis { stroke: var(--line-strong); stroke-width: 0.25; vector-effect: non-scaling-stroke; }
+.pt { opacity: 0.85; }
+.pt-euphoric { fill: var(--mood-euphoric); }
+.pt-chill { fill: var(--mood-chill); }
+.pt-sad { fill: var(--mood-sad); }
+.pt-energetic { fill: var(--mood-energetic); }
+.pt-romantic { fill: var(--mood-romantic); }
+
+.corner {
+  position: absolute;
+  width: min(44%, 230px);
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s var(--ease), background-color 0.15s var(--ease);
+}
+.corner:hover, .corner:focus-visible { border-color: var(--c); background: color-mix(in srgb, var(--bg) 70%, var(--c) 8%); }
+.corner-top-left { top: 14px; left: 14px; }
+.corner-top-right { top: 14px; right: 14px; }
+.corner-bottom-left { bottom: 14px; left: 14px; }
+.corner-bottom-right { bottom: 14px; right: 14px; }
+.c-energetic { --c: var(--mood-energetic); }
+.c-euphoric { --c: var(--mood-euphoric); }
+.c-sad { --c: var(--mood-sad); }
+.c-chill { --c: var(--mood-chill); }
+.corner-name { display: flex; align-items: center; gap: 8px; font: 600 0.95rem var(--font-display); letter-spacing: -0.01em; }
+.corner-name .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
+.corner-meta { color: var(--muted); font-size: 0.78rem; }
+.corner-cta { color: var(--text); font-size: 0.8rem; font-weight: 600; opacity: 0.75; }
+.corner:hover .corner-cta { opacity: 1; }
+
+.map-loading { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 0.9rem; }
+
+.axes { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 10px; color: var(--faint); font: 400 0.72rem var(--font-mono); }
+.axis-note { margin-left: auto; }
+
+/* Side panel */
+.side { display: grid; gap: 14px; }
+.side-block { display: grid; gap: 10px; padding: 18px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
+.side-block .btn { justify-self: start; }
+.side-title { font: 600 0.75rem/1 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.side-total { font-family: var(--font-display); font-weight: 600; font-size: 1.8rem; letter-spacing: -0.02em; }
+.side-total .num { font-family: var(--font-display); }
+.side-copy { color: var(--muted); }
+
+.share { list-style: none; display: grid; gap: 10px; }
+.share li { display: grid; grid-template-columns: 96px 1fr 44px; align-items: center; gap: 10px; font-size: 0.88rem; }
+.share-name { display: flex; align-items: center; gap: 8px; }
+.share-name .dot { width: 8px; height: 8px; border-radius: 50%; }
+.share-bar { height: 6px; border-radius: var(--r-full); background: var(--surface-3); overflow: hidden; }
+.share-bar span { display: block; height: 100%; border-radius: inherit; }
+.share-pct { text-align: right; color: var(--muted); font-size: 0.75rem; }
+.d-euphoric { background: var(--mood-euphoric); }
+.d-chill { background: var(--mood-chill); }
+.d-sad { background: var(--mood-sad); }
+.d-energetic { background: var(--mood-energetic); }
+
+.now-row { display: flex; align-items: center; gap: 12px; }
+.now-art { width: 48px; height: 48px; flex: none; overflow: hidden; border-radius: var(--r-sm); }
+.now-art img { width: 100%; height: 100%; object-fit: cover; }
+.now-copy { display: grid; min-width: 0; }
+.now-copy strong, .now-copy span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-copy span { color: var(--muted); font-size: 0.85rem; }
+
+/* Recently played */
+.recent { margin-top: 40px; }
+.recent-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.section-title { font-family: var(--font-display); font-weight: 600; font-size: 1.25rem; letter-spacing: -0.02em; }
+.recent-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(150px, 170px); gap: 16px; overflow-x: auto; padding-bottom: 6px; }
+.recent-card { display: grid; gap: 4px; padding: 0; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.recent-card .cover { position: relative; display: block; aspect-ratio: 1; overflow: hidden; border-radius: var(--r-md); background: var(--surface-2); margin-bottom: 6px; }
+.recent-card .cover.playing { outline: 2px solid var(--text); outline-offset: 2px; }
+.recent-card img, .cover-fallback { width: 100%; height: 100%; object-fit: cover; display: grid; place-items: center; font: 600 2rem var(--font-display); }
+.recent-card strong { overflow: hidden; font-size: 0.9rem; text-overflow: ellipsis; white-space: nowrap; }
+.recent-card .artist { overflow: hidden; color: var(--muted); font-size: 0.8rem; text-overflow: ellipsis; white-space: nowrap; }
+.recent-card .num { font-size: 0.72rem; }
+
+@media (max-width: 960px) {
+  .home-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .corner { width: 46%; padding: 9px 10px; }
+  .corner-meta, .corner-cta { display: none; }
+  .corner-top-left, .corner-top-right { top: 8px; }
+  .corner-bottom-left, .corner-bottom-right { bottom: 8px; }
+  .corner-top-left, .corner-bottom-left { left: 8px; }
+  .corner-top-right, .corner-bottom-right { right: 8px; }
+  .share li { grid-template-columns: 84px 1fr 40px; }
 }
 </style>

@@ -77,7 +77,7 @@ moodbeats-redesign/
         components/      # MoodDiscover, SongLibrary, MoodAnalytics, ImportSong, BottomPlayer
         composables/     # usePlayer (shared audio state)
         api/             # Axios client
- DESIGN_SYSTEM.md         # Aurora UI design tokens & component specs
+ DESIGN_SYSTEM.md         # "Mood plane" UI design tokens & component specs
  USER_FLOW.md             # User flow diagrams
  CHANGELOG.md             # Improvement tracker
  LICENSE                  # AGPL-3.0

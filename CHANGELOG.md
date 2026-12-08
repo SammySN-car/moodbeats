@@ -135,6 +135,15 @@
 
 ## ✅ DONE
 
+### 2026-12-08 — "Mood Plane" Redesign, Honest Data & Library Speed
+- New design system (see DESIGN_SYSTEM.md): plum-night neutrals, colour reserved for the four moods, Unbounded / Figtree / Martian Mono; replaces the amber "Aurora" glass look on every page, the player and sign-in
+- Home: mood map plots a sample of analysed songs on valence × energy; each corner opens Discover for that mood (Discover now reads `?mood=`). New `GET /api/analytics/mood-map` returns only id, valence, energy and mood
+- Library: server-side search across the whole library (`q` on `GET /api/songs` and `/api/songs/count`); fixed the table header rendering under the loading rows; valid markup (no buttons inside a button); phone layout is a list
+- Library speed: indexes on songs (user, created) and (user, mood, created). First page 7–25 s → under 0.05 s on a 90k-song library. `ensure_indexes()` adds declared indexes to existing databases at startup
+- Honest data: removed the fixed 100/80/60/40 % bars on Discover (now the real mood mix); no "Chill" shown for songs without a mood; song page lists 0.5 placeholder features as "not measured"; analytics compares library moods with plays instead of repeating the library split; import no longer marks "In Library" from the first 20 songs only
+- Playlist detail renders 100 songs at a time; broken cover images fall back to the placeholder; playlist cards are keyboard links; top bar names Song and Playlist pages correctly
+- Tests: 64/64 passing (44 pytest + 20 vitest), including new tests for mood-map, library search, history with deleted songs and index creation
+
 ### 2026-09-30 — Docs Refresh, Encoding & Deprecation Fixes
 - Fixed mojibake encoding (`â€`/`â†`/`ðŸ`) across README.md, CHANGELOG.md, SongLibrary.vue — full-repo scan confirms all source files clean
 - Replaced deprecated `datetime.utcnow()` with `datetime.now(timezone.utc).replace(tzinfo=None)` in models.py, auth.py, listening.py (pytest warnings 104 → 1)
@@ -320,6 +329,10 @@ Completed: 2026-09-01
 ---
 
 ## 🐛 BUGS FOUND
+
+> ### 2026-12-08 -- History 500 from orphaned listening events
+>
+> - **GET /api/listening/history 500 (again)**: databases created before foreign keys were enforced hold listening events whose song was deleted (74 in the demo account). One such event failed the whole response because `HistoryItem.song` is required. Fixed by joining to `songs` so orphaned events are skipped; regression test `test_listening_history_skips_events_of_deleted_songs` recreates an orphan with foreign keys off.
 
 > ### 2026-09-01 -- E2E Testing Bug Fixes
 >

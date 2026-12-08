@@ -1,61 +1,85 @@
-/* MoodBeats — Variables */
+/* MoodBeats — "Mood plane" design tokens.
+   Colour is reserved for mood: each hue always means the same mood, on every page.
+   Everything else is plum-night neutrals, so actions and chrome never compete with it. */
 :root {
-  --bg-base: #08080f;
-  --bg-raised: #0f0f1a;
-  --bg-overlay: rgba(18, 18, 32, 0.65);
-  --bg-elevated: rgba(22, 22, 38, 0.8);
+  /* Surfaces */
+  --bg: #15121c;
+  --surface: #1d1926;
+  --surface-2: #26212f;
+  --surface-3: #302a3a;
+  --line: #332d3e;
+  --line-strong: #4a4257;
 
-  --amber: #f59e0b;
-  --amber-light: #fbbf24;
-  --amber-dark: #d97706;
-  --amber-glow: rgba(245, 158, 11, 0.25);
-  --amber-soft: rgba(245, 158, 11, 0.1);
-  --amber-gradient: linear-gradient(135deg, #f59e0b 0%, #f97316 50%, #fb923c 100%);
+  /* Text */
+  --text: #f2eef7;
+  --muted: #a59cb3;
+  --faint: #7d7489;
 
-  --coral: #fb7185;
-  --coral-soft: rgba(251, 113, 133, 0.12);
+  /* Actions are neutral (ink on bone); focus uses the same bone colour */
+  --action: #f2eef7;
+  --action-ink: #15121c;
+  --focus: #f2eef7;
 
-  --mood-happy: #fbbf24;
-  --mood-happy-soft: rgba(251, 191, 36, 0.12);
-  --mood-chill: #67e8f9;
-  --mood-chill-soft: rgba(103, 232, 249, 0.12);
-  --mood-sad: #c4b5fd;
-  --mood-sad-soft: rgba(196, 181, 253, 0.12);
-  --mood-energetic: #f87171;
-  --mood-energetic-soft: rgba(248, 113, 113, 0.12);
-  --mood-romantic: #f472b6;
-  --mood-romantic-soft: rgba(244, 114, 182, 0.12);
-  --mood-neutral: #78716c;
-  --mood-neutral-soft: rgba(120, 113, 108, 0.12);
+  /* Mood hues: one meaning each */
+  --mood-euphoric: #ffd166;
+  --mood-chill: #6ee7d8;
+  --mood-sad: #8fa3ff;
+  --mood-energetic: #ff6b6b;
+  --mood-romantic: #ff8fc8;
+  --mood-neutral: #a59cb3;
 
-  --green: #34d399;
-  --green-soft: rgba(52, 211, 153, 0.12);
-  --red: #f87171;
-  --red-soft: rgba(248, 113, 113, 0.12);
+  --ok: #6ee7a8;
+  --danger: #ff8a8a;
 
-  --text-primary: #faf5ef;
-  --text-secondary: #9a8f82;
-  --text-muted: #5c554b;
+  /* Type */
+  --font: 'Figtree', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Unbounded', 'Figtree', system-ui, sans-serif;
+  --font-mono: 'Martian Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
 
-  --border: rgba(255, 255, 255, 0.06);
-  --border-hover: rgba(245, 158, 11, 0.2);
-  --border-warm: rgba(245, 158, 11, 0.12);
-
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 4px 20px rgba(0, 0, 0, 0.5);
-  --shadow-lg: 0 8px 40px rgba(0, 0, 0, 0.6);
-  --shadow-glow: 0 0 30px rgba(245, 158, 11, 0.1);
-  --shadow-glow-strong: 0 0 50px rgba(245, 158, 11, 0.2);
-
-  --r-sm: 8px;
-  --r-md: 12px;
-  --r-lg: 16px;
-  --r-xl: 24px;
+  /* Shape and motion */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 20px;
   --r-full: 9999px;
-
-  --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-mono: 'JetBrains Mono', monospace;
-
-  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --shadow-md: 0 10px 30px -18px rgba(0, 0, 0, 0.7);
+  --shadow-lg: 0 20px 50px -24px rgba(0, 0, 0, 0.8);
+
+  /* Legacy names, mapped onto the new palette so older styles follow it */
+  --bg-base: var(--bg);
+  --bg-raised: var(--surface);
+  --bg-overlay: var(--surface);
+  --bg-elevated: var(--surface-2);
+  --amber: var(--action);
+  --amber-light: #ffffff;
+  --amber-dark: var(--muted);
+  --amber-glow: transparent;
+  --amber-soft: var(--surface-2);
+  --amber-gradient: var(--action);
+  --accent: var(--action);
+  --accent-soft: var(--surface-2);
+  --coral: var(--mood-romantic);
+  --coral-soft: color-mix(in srgb, var(--mood-romantic) 14%, transparent);
+  --mood-happy: var(--mood-euphoric);
+  --mood-happy-soft: color-mix(in srgb, var(--mood-euphoric) 14%, transparent);
+  --mood-chill-soft: color-mix(in srgb, var(--mood-chill) 14%, transparent);
+  --mood-sad-soft: color-mix(in srgb, var(--mood-sad) 14%, transparent);
+  --mood-energetic-soft: color-mix(in srgb, var(--mood-energetic) 14%, transparent);
+  --mood-romantic-soft: color-mix(in srgb, var(--mood-romantic) 14%, transparent);
+  --mood-neutral-soft: color-mix(in srgb, var(--mood-neutral) 14%, transparent);
+  --green: var(--ok);
+  --green-soft: color-mix(in srgb, var(--ok) 12%, transparent);
+  --red: var(--danger);
+  --red-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+  --text-primary: var(--text);
+  --text-secondary: var(--muted);
+  --text-muted: var(--faint);
+  --border: var(--line);
+  --border-hover: var(--line-strong);
+  --border-warm: var(--line);
+  --shadow-sm: none;
+  --shadow-glow: none;
+  --shadow-glow-strong: none;
 }

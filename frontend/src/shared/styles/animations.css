@@ -1,6 +1,6 @@
-/* MoodBeats — Animations */
+/* MoodBeats — Animations (all disabled under prefers-reduced-motion in base.css) */
 @keyframes fadeInUp {
-  from { opacity: 0; transform: translateY(12px); }
+  from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -9,15 +9,10 @@
   100% { background-position: 200% 0; }
 }
 
-@keyframes pulse-amber {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.4); }
-  50% { box-shadow: 0 0 0 8px rgba(245, 158, 11, 0); }
+@keyframes pulse-ring {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--text) 35%, transparent); }
+  50% { box-shadow: 0 0 0 6px transparent; }
 }
 
-.animate-in {
-  animation: fadeInUp 0.4s var(--ease) forwards;
-}
-
-.animate-pulse {
-  animation: pulse-amber 2s ease-in-out infinite;
-}
+.animate-in { animation: fadeInUp 0.35s var(--ease) both; }
+.animate-pulse { animation: pulse-ring 2s ease-in-out infinite; }

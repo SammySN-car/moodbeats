@@ -1,50 +1,44 @@
-/* MoodBeats — Base Reset */
+/* MoodBeats — Base */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth; }
+}
 
 body {
   font-family: var(--font);
-  background: var(--bg-base);
-  color: var(--text-primary);
+  background: var(--bg);
+  color: var(--text);
   min-height: 100vh;
-  line-height: 1.6;
+  line-height: 1.55;
+  font-size: 0.9rem;
   -webkit-font-smoothing: antialiased;
-  font-size: 0.88rem;
 }
 
-body::before {
-  content: '';
-  position: fixed;
-  top: -30%;
-  left: -10%;
-  width: 60%;
-  height: 60%;
-  background: radial-gradient(ellipse, rgba(245, 158, 11, 0.03) 0%, transparent 70%);
-  pointer-events: none;
-  z-index: 0;
-}
+#app { position: relative; }
 
-body::after {
-  content: '';
-  position: fixed;
-  bottom: -20%;
-  right: -10%;
-  width: 50%;
-  height: 50%;
-  background: radial-gradient(ellipse, rgba(251, 113, 133, 0.02) 0%, transparent 70%);
-  pointer-events: none;
-  z-index: 0;
-}
+h1, h2, h3 { line-height: 1.15; }
 
-#app { position: relative; z-index: 1; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
 
-::-webkit-scrollbar { width: 5px; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgba(245, 158, 11, 0.2); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(245, 158, 11, 0.35); }
+::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 8px; }
+::-webkit-scrollbar-thumb:hover { background: var(--line-strong); }
 
-::selection { background: rgba(245, 158, 11, 0.3); color: #fff; }
+::selection { background: color-mix(in srgb, var(--mood-sad) 40%, transparent); color: var(--text); }
 
-a { color: var(--amber); text-decoration: none; transition: color 0.15s; }
-a:hover { color: var(--amber-light); }
+a { color: var(--text); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+a:hover { text-decoration-color: var(--text); }
+
+/* Shared type roles */
+.display {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.mono, .num { font-family: var(--font-mono); font-feature-settings: 'tnum' 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
