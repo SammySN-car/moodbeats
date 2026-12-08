@@ -1,6 +1,7 @@
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from database import get_db
@@ -206,26 +207,38 @@ def import_itunes_song(
     return new_song
 
 
+def _library_query(db: Session, user_id: int, mood: str | None, q: str | None):
+    """The user's songs, optionally narrowed to one mood and to titles or artists matching q."""
+    query = db.query(Song).filter(Song.user_id == user_id)
+    if mood:
+        query = query.filter(Song.mood == mood.lower())
+    if q and q.strip():
+        pattern = f"%{q.strip()}%"
+        query = query.filter(or_(Song.title.ilike(pattern), Song.artist.ilike(pattern)))
+    return query
+
+
 @router.get("", response_model=list[SongResponse])
 def list_songs(
     mood: str | None = None,
+    q: str | None = Query(default=None, max_length=200),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=200),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Song).filter(Song.user_id == current_user.id)
-    if mood:
-        query = query.filter(Song.mood == mood.lower())
+    query = _library_query(db, current_user.id, mood, q)
     return query.order_by(Song.created_at.desc()).offset(offset).limit(limit).all()
 
 
 @router.get("/count")
-def count_songs(mood: str | None = None, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    query = db.query(Song).filter(Song.user_id == current_user.id)
-    if mood:
-        query = query.filter(Song.mood == mood.lower())
-    return {"count": query.count()}
+def count_songs(
+    mood: str | None = None,
+    q: str | None = Query(default=None, max_length=200),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    return {"count": _library_query(db, current_user.id, mood, q).count()}
 
 
 @router.get("/album-art")

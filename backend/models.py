@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
@@ -33,7 +33,13 @@ class User(Base):
 
 class Song(Base):
     __tablename__ = "songs"
-    __table_args__ = (UniqueConstraint("user_id", "spotify_id", name="uq_user_spotify_track"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "spotify_id", name="uq_user_spotify_track"),
+        # The library lists a user's songs newest first, optionally by mood. Without these the
+        # database sorts every row of a large library for each page (seconds instead of ms).
+        Index("ix_songs_user_created", "user_id", "created_at"),
+        Index("ix_songs_user_mood_created", "user_id", "mood", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
@@ -121,3 +127,14 @@ class PlaylistItem(Base):
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
     song: Mapped["Song"] = relationship("Song")
+
+
+def ensure_indexes(bind) -> None:
+    """Create any declared index that an existing database is missing.
+
+    create_all() only builds indexes together with a new table, so indexes added to a model
+    later never reach databases that already have the table. This is safe to run on every
+    start: indexes that exist are skipped."""
+    for table in Base.metadata.sorted_tables:
+        for index in table.indexes:
+            index.create(bind=bind, checkfirst=True)

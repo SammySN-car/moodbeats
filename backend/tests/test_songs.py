@@ -104,3 +104,21 @@ def test_songs_pagination(test_client, test_user, auth_headers, test_db):
     response = test_client.get("/api/songs?offset=20&limit=10", headers=auth_headers)
     assert response.status_code == 200
     assert len(response.json()) == 5
+
+
+def test_library_search_matches_title_or_artist_and_count_agrees(test_client, test_user, auth_headers, test_db):
+    from tests.conftest import TestSessionLocal, create_test_song
+
+    db = TestSessionLocal()
+    create_test_song(db, test_user.id, "Midnight Drive", "Neon Coast")
+    create_test_song(db, test_user.id, "Morning Light", "Slow Rivers")
+    create_test_song(db, test_user.id, "Afternoon", "Midnight Choir")
+    db.close()
+
+    response = test_client.get("/api/songs?q=midnight", headers=auth_headers)
+    assert response.status_code == 200
+    assert sorted(song["title"] for song in response.json()) == ["Afternoon", "Midnight Drive"]
+
+    count = test_client.get("/api/songs/count?q=midnight", headers=auth_headers).json()["count"]
+    assert count == 2
+    assert test_client.get("/api/songs/count", headers=auth_headers).json()["count"] == 3

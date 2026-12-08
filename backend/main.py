@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from database import Base, engine
 from ml.embedding_service import get_bi_encoder, get_cross_encoder
 from ml.sentiment import get_sentiment_pipeline
+from models import ensure_indexes
 from routers import analytics, auth, listening, playlists, songs
 
 
@@ -17,6 +18,7 @@ async def lifespan(app: FastAPI):
     get_cross_encoder()  # Pre-loads ms-marco Cross-Encoder
     get_sentiment_pipeline()  # Pre-loads DistilBERT
     Base.metadata.create_all(bind=engine)
+    ensure_indexes(engine)  # indexes added after a database was first created
     print("MoodBeats PyTorch RAG API is ready!")
     yield
 
