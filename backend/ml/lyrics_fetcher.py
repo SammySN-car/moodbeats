@@ -1,4 +1,5 @@
 import re
+from urllib.parse import quote
 
 import requests
 
@@ -22,7 +23,8 @@ def fetch_lyrics(artist: str, title: str) -> str:
     clean_artist = artist.split(",")[0].strip()
 
     try:
-        url = f"https://api.lyrics.ovh/v1/{clean_artist}/{clean_title}"
+        # Path segments are percent-encoded: "AC/DC" or "Why?" otherwise change the URL's meaning.
+        url = f"https://api.lyrics.ovh/v1/{quote(clean_artist, safe='')}/{quote(clean_title, safe='')}"
         response = requests.get(url, timeout=4)
         if response.status_code == 200:
             return response.json().get("lyrics", "")
