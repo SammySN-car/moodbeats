@@ -329,7 +329,7 @@ def pytorch_database_rag_search(
     candidate_docs = [_library_song_profile(s) for s in candidate_songs]
     candidate_embeddings = get_batch_embeddings_tensor(candidate_docs)
 
-    diversified = mmr_rerank(candidates, candidate_embeddings, prompt_tensor)
+    diversified = mmr_rerank(candidates, candidate_embeddings, prompt_tensor, top_k=top_k)
 
     return diversified[:top_k]
 
