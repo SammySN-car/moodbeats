@@ -51,20 +51,25 @@ def record_listening_event(
     )
     db.add(event)
 
+    # Counters are incremented in SQL: read-modify-write in Python lost one of two events that
+    # arrived together (a skip and the next track's play, or two open tabs).
+    changes: dict = {}
     if payload.event_type == "play":
-        song.play_count += 1
-        song.last_played_at = datetime.now(UTC).replace(tzinfo=None)
-        if payload.duration_listened > 0:
-            song.total_listen_sec += payload.duration_listened
+        changes = {
+            Song.play_count: Song.play_count + 1,
+            Song.last_played_at: datetime.now(UTC).replace(tzinfo=None),
+            Song.total_listen_sec: Song.total_listen_sec + payload.duration_listened,
+        }
     elif payload.event_type == "skip":
-        song.skip_count += 1
-        song.total_listen_sec += payload.duration_listened
-    elif payload.event_type == "save":
-        song.saved = True
-    elif payload.event_type == "unsave":
-        song.saved = False
-
+        changes = {
+            Song.skip_count: Song.skip_count + 1,
+            Song.total_listen_sec: Song.total_listen_sec + payload.duration_listened,
+        }
+    elif payload.event_type in ("save", "unsave"):
+        changes = {Song.saved: payload.event_type == "save"}
+    db.query(Song).filter(Song.id == song.id).update(changes, synchronize_session=False)
     db.commit()
+    db.refresh(song)
 
     # Counted per user: the global event id would recompute on other users' activity.
     user_events = db.query(func.count(ListeningEvent.id)).filter(ListeningEvent.user_id == current_user.id).scalar()
@@ -95,7 +100,7 @@ def get_listening_history(
         db.query(ListeningEvent)
         .join(Song, ListeningEvent.song_id == Song.id)
         .filter(ListeningEvent.user_id == current_user.id)
-        .order_by(desc(ListeningEvent.created_at))
+        .order_by(desc(ListeningEvent.created_at), desc(ListeningEvent.id))
         .limit(limit)
         .all()
     )

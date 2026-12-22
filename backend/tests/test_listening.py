@@ -101,6 +101,52 @@ def test_listening_history(test_client, test_user, auth_headers, test_db):
     assert data[0]["event_type"] == "play"
 
 
+def test_listening_history_orders_same_timestamp_events_newest_first(test_client, test_user, auth_headers):
+    from datetime import datetime
+
+    from models import ListeningEvent
+    from tests.conftest import TestSessionLocal
+
+    db = TestSessionLocal()
+    song = create_test_song(db, test_user.id, "Tie")
+    moment = datetime(2026, 1, 1, 12, 0, 0)
+    for event_type in ("play", "skip", "save"):
+        db.add(ListeningEvent(user_id=test_user.id, song_id=song.id, event_type=event_type, created_at=moment))
+    db.commit()
+    db.close()
+
+    history = test_client.get("/api/listening/history", headers=auth_headers).json()
+
+    assert [item["event_type"] for item in history] == ["save", "skip", "play"]
+
+
+def test_play_count_increment_does_not_overwrite_a_concurrent_update(test_client, test_user, auth_headers, monkeypatch):
+    """The counter is incremented in SQL, so an update made after the song row was read survives."""
+    import routers.listening as listening
+    from models import Song
+    from tests.conftest import TestSessionLocal
+
+    db = TestSessionLocal()
+    song_id = create_test_song(db, test_user.id, "Racy").id
+    db.close()
+
+    original_add = listening.ListeningEvent.__init__
+
+    def concurrent_play(self, *args, **kwargs):
+        other = TestSessionLocal()  # another request's play lands between our read and our write
+        other.get(Song, song_id).play_count += 1
+        other.commit()
+        other.close()
+        original_add(self, *args, **kwargs)
+
+    monkeypatch.setattr(listening.ListeningEvent, "__init__", concurrent_play)
+    body = test_client.post(
+        "/api/listening/event", headers=auth_headers, json={"song_id": song_id, "event_type": "play"}
+    ).json()
+
+    assert body["play_count"] == 2
+
+
 def test_listening_history_skips_events_of_deleted_songs(test_client, test_user, auth_headers, test_db):
     """Databases created before foreign keys were enforced can hold events whose song is gone."""
     from tests.conftest import TestSessionLocal
