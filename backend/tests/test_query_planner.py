@@ -32,7 +32,7 @@ def planner(monkeypatch):
 
 
 def test_keyword_override_matches_whole_words_only(planner):
-    """"crystal" contains "cry" and used to turn a study prompt sad."""
+    """ "crystal" contains "cry" and used to turn a study prompt sad."""
     assert planner._override_mood_from_keywords("crystal clear ambient study beats", None) == "chill"
     assert planner._override_mood_from_keywords("songs for a funeral", None) is None
     assert planner._override_mood_from_keywords("brave new world", None) is None
