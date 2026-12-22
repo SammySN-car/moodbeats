@@ -88,3 +88,22 @@ def test_library_search_with_fewer_songs_than_requested(rag):
     results = rag.pytorch_database_rag_search("rain", _songs(3), planner_plan=plan, top_k=10)
 
     assert sorted(song.id for _, song in results) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("taste", [[0.1, 0.2, 0.3], [[1.0] * DIM], ["a"] * DIM])
+def test_a_taste_vector_of_the_wrong_shape_is_ignored(rag, taste):
+    plan = {"hyde_description": "", "keywords": [], "mood": None, "tempo_range": None, "energy_range": None}
+    songs = _songs(12)
+
+    with_bad_taste = rag.pytorch_database_rag_search("rain", songs, planner_plan=plan, top_k=5, taste_vector=taste)
+    without_taste = rag.pytorch_database_rag_search("rain", songs, planner_plan=plan, top_k=5)
+
+    assert [s.id for _, s in with_bad_taste] == [s.id for _, s in without_taste]
+
+
+def test_a_matching_taste_vector_changes_the_query(rag):
+    query = torch.tensor([[1.0] + [0.0] * (DIM - 1)])
+
+    blended = rag._blend_taste(query, [0.0, 1.0] + [0.0] * (DIM - 2))
+
+    assert blended[0, 1].item() == pytest.approx(rag.settings.TASTE_WEIGHT)

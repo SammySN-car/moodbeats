@@ -127,6 +127,26 @@ def mmr_rerank(
     return [candidates[i] for i in selected]
 
 
+def _blend_taste(query_tensor: torch.Tensor, taste_vector: list | None) -> torch.Tensor:
+    """Mix the user's taste vector into the query embedding with weight TASTE_WEIGHT.
+
+    A stored vector that is not a flat list of numbers of the query's size (corrupt JSON, or one
+    computed with another embedding model) is ignored: it used to fail the request with a shape
+    error."""
+    if taste_vector is None:
+        return query_tensor
+    try:
+        taste_tensor = torch.tensor([taste_vector], dtype=torch.float32, device=query_tensor.device)
+    except (TypeError, ValueError, RuntimeError):
+        return query_tensor
+    if taste_tensor.shape != query_tensor.shape:
+        logger.warning(
+            "Ignoring taste vector of shape %s for query of shape %s", taste_tensor.shape, query_tensor.shape
+        )
+        return query_tensor
+    return (1 - settings.TASTE_WEIGHT) * query_tensor + settings.TASTE_WEIGHT * taste_tensor
+
+
 def hybrid_faiss_rag_search(
     user_prompt: str,
     db_session,
@@ -154,10 +174,7 @@ def hybrid_faiss_rag_search(
     plan = planner_plan or decompose_query(user_prompt)
     hyde = plan.get("hyde_description")
     query_text = f"{user_prompt}. {hyde.strip()}" if hyde and hyde.strip() else user_prompt
-    query_tensor = get_batch_embeddings_tensor([query_text])
-    if taste_vector is not None:
-        taste_tensor = torch.tensor([taste_vector], dtype=torch.float32, device=device)
-        query_tensor = (1 - settings.TASTE_WEIGHT) * query_tensor + settings.TASTE_WEIGHT * taste_tensor
+    query_tensor = _blend_taste(get_batch_embeddings_tensor([query_text]), taste_vector)
     query_np = query_tensor.cpu().numpy().astype("float32")
 
     num_candidates = min(top_k * 3, 60)
@@ -266,12 +283,7 @@ def pytorch_database_rag_search(
             doc = _library_song_profile(s)
         lib_docs.append(doc)
 
-    prompt_tensor = get_batch_embeddings_tensor([embedding_query])
-
-    if taste_vector is not None:
-        taste_tensor = torch.tensor([taste_vector], dtype=torch.float32, device=device)
-        weight = settings.TASTE_WEIGHT
-        prompt_tensor = (1 - weight) * prompt_tensor + weight * taste_tensor
+    prompt_tensor = _blend_taste(get_batch_embeddings_tensor([embedding_query]), taste_vector)
 
     if all(getattr(s, "embedding", None) for s in filtered_songs):
         try:
