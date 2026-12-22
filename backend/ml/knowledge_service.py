@@ -7,12 +7,24 @@ Loads the pre-built knowledge base and provides:
 - Mood-aware recommendations
 """
 
+import functools
+import importlib.util
 import json
 import os
 
 import numpy as np
 
 KB_PATH = os.path.join(os.path.dirname(__file__), "music_knowledge_base.json")
+GENRE_CLASSIFIER_PATH = os.path.join(os.path.dirname(__file__), "..", "scripts", "genre_classifier.py")
+
+
+@functools.cache
+def _genre_classifier():
+    """Load scripts/genre_classifier.py once; it used to be re-executed for every classified track."""
+    spec = importlib.util.spec_from_file_location("genre_classifier", GENRE_CLASSIFIER_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class KnowledgeService:
@@ -136,17 +148,8 @@ class KnowledgeService:
         return similarity[:top_n]
 
     def classify_genre_from_features(self, features: dict[str, float]) -> str:
-        """Classify genre from audio features using the rule-based classifier.
-
-        Dynamically imports scripts/genre_classifier.py to avoid moving the file.
-        """
-        import importlib.util
-
-        gc_path = os.path.join(os.path.dirname(__file__), "..", "scripts", "genre_classifier.py")
-        spec = importlib.util.spec_from_file_location("genre_classifier", gc_path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod.classify_genre(features)
+        """Classify genre from audio features using the rule-based classifier in scripts/."""
+        return _genre_classifier().classify_genre(features)
 
     # -- ARTIST OPERATIONS --
 
