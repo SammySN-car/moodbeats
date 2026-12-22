@@ -274,6 +274,17 @@ def parse_spotify_playlist_id(url: str) -> str:
     raise ValueError("Invalid Spotify playlist URL. Expected format: https://open.spotify.com/playlist/{id}")
 
 
+_FEATURE_TAG = re.compile(r"\s*[(\[](?:feat\.?|ft\.?|with)\s[^)\]]*[)\]]", re.IGNORECASE)
+_VERSION_SUFFIX = re.compile(r"\s+-\s+[^-]*\b(?:remaster(?:ed)?|version|edit|mix|live)\b.*$", re.IGNORECASE)
+
+
+def _match_key(title: str, artists: str) -> tuple[str, str]:
+    """(title, primary artist) normalised for matching: case, spacing, feat. tags, remaster suffixes."""
+    clean_title = _VERSION_SUFFIX.sub("", _FEATURE_TAG.sub("", title or ""))
+    primary_artist = (artists or "").split(",")[0]
+    return " ".join(clean_title.lower().split()), " ".join(primary_artist.lower().split())
+
+
 def _upsert_song_from_spotify(db: Session, user_id: int, track_data: dict) -> Song:
     """Find or create a Song from Spotify track data."""
     spotify_id = track_data["spotify_id"]
@@ -375,8 +386,7 @@ def import_spotify_playlist(
     for s in existing_songs:
         if s.spotify_id:
             existing_by_spotify_id[s.spotify_id] = s
-        key = (s.title.strip().lower(), s.artist.strip().lower())
-        existing_by_title_artist[key] = s
+        existing_by_title_artist.setdefault(_match_key(s.title, s.artist or ""), s)
 
     playlist_song_ids = []
     imported_new = 0
@@ -410,29 +420,20 @@ def import_spotify_playlist(
                 linked_existing += 1
                 continue
 
-            primary_artist = t.artists[0].name.strip().lower() if t.artists else ""
-            key_ta = (title.lower(), primary_artist)
-            if key_ta in existing_by_title_artist:
-                playlist_song_ids.append(existing_by_title_artist[key_ta].id)
+            # Same song under another ID (an iTunes import, a remaster): equal normalised title and
+            # primary artist. Substring matching used to link "Stay" to "Stay With Me", and a
+            # track without artists to any song whose title contained its own.
+            match = existing_by_title_artist.get(_match_key(title, artists_str))
+            if match is not None:
+                playlist_song_ids.append(match.id)
                 linked_existing += 1
-                continue
-
-            # Loose match: either title contains the other, same for the primary artist.
-            found = False
-            for (db_title, db_artist), db_song in existing_by_title_artist.items():
-                if (title.lower() in db_title or db_title in title.lower()) and (
-                    primary_artist in db_artist or db_artist in primary_artist
-                ):
-                    playlist_song_ids.append(db_song.id)
-                    linked_existing += 1
-                    found = True
-                    break
-            if found:
                 continue
 
             new_song = _upsert_song_from_spotify(db, current_user.id, track_data)
             playlist_song_ids.append(new_song.id)
             imported_new += 1
+            existing_by_spotify_id[spotify_track_id] = new_song
+            existing_by_title_artist.setdefault(_match_key(title, artists_str), new_song)
 
         except Exception as e:
             failed += 1

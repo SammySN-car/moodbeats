@@ -245,3 +245,69 @@ def test_import_matches_existing_songs(test_client, test_user, auth_headers, tes
     assert data["linked_existing"] == 1
     assert data["imported_new"] == 0
     assert data["failed"] == 0
+
+
+def _scraped_playlist(*tracks):
+    """A spotify_scraper module whose client returns a playlist of (id, title, [artists]) tracks."""
+    items = []
+    for track_id, title, artists in tracks:
+        track = MagicMock()
+        track.id, track.name, track.preview_url, track.duration_ms, track.images = track_id, title, None, 0, []
+        track.artists = []
+        for name in artists:
+            artist = MagicMock()
+            artist.name = name
+            track.artists.append(artist)
+        items.append(MagicMock(track=track))
+    playlist = MagicMock(tracks=items)
+    playlist.name = "Mix"
+    client = MagicMock()
+    client.get_playlist.return_value = playlist
+    module = MagicMock()
+    module.SpotifyClient.return_value.__enter__ = MagicMock(return_value=client)
+    module.SpotifyClient.return_value.__exit__ = MagicMock(return_value=False)
+    return module
+
+
+def test_import_links_only_the_same_song(test_client, test_user, auth_headers, monkeypatch):
+    from types import SimpleNamespace
+
+    import routers.playlists as playlists
+    from tests.conftest import TestSessionLocal, create_test_song
+
+    monkeypatch.setattr(playlists, "extract_audio_features_from_preview", lambda url: (120.0, 0.5, 0.5, 0.5))
+    monkeypatch.setattr(playlists, "get_text_embedding_tensor", lambda text: [0.0, 1.0])
+    monkeypatch.setattr(
+        playlists,
+        "knowledge_service",
+        SimpleNamespace(
+            classify_genre_from_features=lambda f: "pop",
+            classify_mood_from_features=lambda f: ("chill", 0.4, {}),
+            build_song_profile=lambda **k: "profile",
+        ),
+    )
+    db = TestSessionLocal()
+    stay_with_me = create_test_song(db, test_user.id, title="Stay With Me", artist="Sam Smith").id
+    feat = create_test_song(db, test_user.id, title="Song A (feat. B)", artist="Artist A, B").id
+    db.close()
+
+    module = _scraped_playlist(
+        ("a" * 22, "Stay", ["Sam Smith"]),  # a different song by the same artist
+        ("b" * 22, "Song A - 2011 Remaster", ["Artist A"]),  # the library's Song A
+        ("c" * 22, "Untitled", []),
+        ("d" * 22, "Stay", ["Sam Smith"]),  # the first track again under another ID
+    )
+    with patch.dict("sys.modules", {"spotify_scraper": module}):
+        response = test_client.post(
+            "/api/playlists/import-spotify",
+            headers=auth_headers,
+            json={"spotify_url": "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"},
+        )
+
+    body = response.json()
+    assert (body["imported_new"], body["linked_existing"], body["failed"]) == (2, 2, 0)
+    playlist = test_client.get(f"/api/playlists/{body['playlist_id']}", headers=auth_headers).json()
+    ids = [item["song"]["id"] for item in playlist["items"]]
+    assert feat in ids
+    assert stay_with_me not in ids
+    assert len(ids) == 3
