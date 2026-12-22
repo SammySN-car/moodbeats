@@ -117,6 +117,20 @@ class PlaylistResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class SpotifyPlaylistImportRequest(BaseModel):
+    spotify_url: str = Field(..., description="Spotify playlist URL")
+
+
+class SpotifyPlaylistImportResponse(BaseModel):
+    playlist_id: int
+    playlist_name: str
+    total_tracks: int
+    imported_new: int
+    linked_existing: int
+    failed: int
+    failed_samples: list[str] = Field(default_factory=list)
+
+
 class MoodPromptRequest(BaseModel):
     prompt: str = Field(..., min_length=2, examples=["Late night highway drive in the rain with synthwave vibes"])
 

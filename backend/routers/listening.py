@@ -1,6 +1,8 @@
 import json
+import logging
 from datetime import UTC, datetime
 
+import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
@@ -17,8 +19,9 @@ from schemas import (
 from utils.auth import get_current_user
 
 router = APIRouter(prefix="/api/listening", tags=["Listening Feedback"])
+logger = logging.getLogger(__name__)
 
-# How often to recompute taste vector (every N events)
+# The taste vector is recomputed on every Nth recorded event, not on each one.
 TASTE_RECOMPUTE_INTERVAL = 10
 
 
@@ -99,7 +102,6 @@ def get_listening_history(
 
 def _recompute_taste_vector(user: User, db: Session) -> TasteProfileResponse:
     """Average embeddings of top-played songs into a single taste vector."""
-
     top_songs = (
         db.query(Song)
         .filter(Song.user_id == user.id, Song.embedding.isnot(None))
@@ -123,8 +125,6 @@ def _recompute_taste_vector(user: User, db: Session) -> TasteProfileResponse:
         db.commit()
         return TasteProfileResponse(has_taste=False, songs_used=0)
 
-    import numpy as np
-
     vectors = []
     for song in top_songs:
         try:
@@ -144,7 +144,7 @@ def _recompute_taste_vector(user: User, db: Session) -> TasteProfileResponse:
     user.taste_updated_at = datetime.now(UTC).replace(tzinfo=None)
     db.commit()
 
-    print(f"[TasteProfile] Recomputed for user {user.id}: {len(vectors)} songs averaged")
+    logger.info("Taste vector recomputed for user %s from %d songs", user.id, len(vectors))
     return TasteProfileResponse(
         has_taste=True,
         songs_used=len(vectors),

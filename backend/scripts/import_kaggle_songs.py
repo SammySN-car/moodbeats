@@ -18,7 +18,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from ml.genre_classifier import classify_song
+from genre_classifier import classify_song  # sibling module in scripts/
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -28,7 +28,7 @@ from models import Song
 
 CSV_PATH = Path(__file__).parent.parent / "data" / "dataset.csv"
 BATCH_SIZE = 128
-DEMO_USER_ID = 15
+DEMO_USER_ID = settings.DEMO_USER_ID
 
 
 def load_csv():

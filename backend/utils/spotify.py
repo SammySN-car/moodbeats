@@ -7,10 +7,6 @@ import numpy as np
 import requests
 import scipy.io.wavfile
 
-# ══════════════════════════════════════════════════════════════
-#  Unified iTunes Search — single source of truth
-# ══════════════════════════════════════════════════════════════
-
 
 def search_itunes(query: str, entity: str = "song", limit: int = 5) -> list[dict]:
     """Search iTunes by keyword. Returns raw result dicts."""
@@ -86,10 +82,6 @@ def search_artist_discography(name: str, limit: int = 50) -> list[dict]:
     return output
 
 
-# ══════════════════════════════════════════════════════════════
-#  YouTube — via yt-dlp (replaces fragile HTML scraping)
-# ══════════════════════════════════════════════════════════════
-
 _yt_cache = {}
 
 
@@ -125,11 +117,6 @@ def find_youtube_video_id(artist: str, title: str) -> str | None:
         except Exception:
             continue
     return None
-
-
-# ══════════════════════════════════════════════════════════════
-#  Audio Feature Extraction
-# ══════════════════════════════════════════════════════════════
 
 
 def extract_audio_features_from_preview(preview_url: str | None) -> tuple[float, float, float, float]:

@@ -61,22 +61,19 @@ def import_spotify_song(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
-    # Prevent duplicate imports for the same user
+    # Importing a track the user already has returns the existing song.
     existing = db.query(Song).filter(Song.user_id == current_user.id, Song.spotify_id == track_id).first()
     if existing:
         return existing
 
-    # 1. Fetch metadata & 4 real audio features in memory (< 0.5s)
     try:
         track_info = fetch_spotify_track_info(payload.spotify_url)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Failed to fetch track: {e!s}") from e
 
-    # 2. Fetch lyrics & analyze sentiment
     lyrics_text = fetch_lyrics(track_info["artist"], track_info["title"])
     sentiment_score = analyze_sentiment(lyrics_text) if lyrics_text else 0.0
 
-    # 3. Classify Mood using audio metrics + sentiment
     audio_features = {
         "tempo": track_info["tempo"],
         "energy": track_info["energy"],
@@ -88,7 +85,6 @@ def import_spotify_song(
     }
     mood_label, mood_strength, _ = knowledge_service.classify_mood_from_features(audio_features)
 
-    # 4. Generate 384d Dense Embedding Vector
     profile_text = knowledge_service.build_song_profile(
         title=track_info["title"],
         artist=track_info["artist"],
@@ -102,7 +98,6 @@ def import_spotify_song(
     )
     embedding_vec = get_text_embedding_tensor(profile_text)
 
-    # 5. Persist to SQLite Database
     new_song = Song(
         user_id=current_user.id,
         spotify_id=track_info["spotify_id"],
@@ -137,7 +132,6 @@ def import_itunes_song(
     payload: iTunesImportRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
     """Import a song from iTunes by title + artist search."""
-    # Search iTunes
     results = search_itunes(payload.title + " " + payload.artist, limit=1)
     if not results:
         raise HTTPException(status_code=404, detail="Song not found on iTunes")
@@ -145,7 +139,6 @@ def import_itunes_song(
     track = results[0]
     itunes_id = str(track.get("trackId", ""))
 
-    # Check duplicate
     existing = db.query(Song).filter(Song.user_id == current_user.id, Song.spotify_id == itunes_id).first()
     if existing:
         return existing
@@ -168,7 +161,6 @@ def import_itunes_song(
         }
     )
 
-    # Generate embedding
     profile_text = knowledge_service.build_song_profile(
         title=title,
         artist=artist,
@@ -241,32 +233,21 @@ def count_songs(
     return {"count": _library_query(db, current_user.id, mood, q).count()}
 
 
+def _first_itunes_field(title: str, artist: str, field: str) -> str | None:
+    results = search_itunes(f"{title} {artist}", entity="song", limit=1)
+    return (results[0].get(field) or None) if results else None
+
+
 @router.get("/album-art")
-def get_album_art(
-    title: str,
-    artist: str,
-    current_user: User = Depends(get_current_user),
-):
+def get_album_art(title: str, artist: str, current_user: User = Depends(get_current_user)):
     """Fetch album art from iTunes on-demand."""
-    query = f"{title} {artist}"
-    results = search_itunes(query, entity="song", limit=1)
-    if results and results[0].get("artworkUrl100"):
-        return {"album_art_url": results[0]["artworkUrl100"]}
-    return {"album_art_url": None}
+    return {"album_art_url": _first_itunes_field(title, artist, "artworkUrl100")}
 
 
 @router.get("/preview-url")
-def get_preview_url(
-    title: str,
-    artist: str,
-    current_user: User = Depends(get_current_user),
-):
+def get_preview_url(title: str, artist: str, current_user: User = Depends(get_current_user)):
     """Fetch 30s preview URL from iTunes on-demand."""
-    query = f"{title} {artist}"
-    results = search_itunes(query, entity="song", limit=1)
-    if results and results[0].get("previewUrl"):
-        return {"preview_url": results[0]["previewUrl"]}
-    return {"preview_url": None}
+    return {"preview_url": _first_itunes_field(title, artist, "previewUrl")}
 
 
 @router.get("/{song_id}", response_model=SongResponse)
