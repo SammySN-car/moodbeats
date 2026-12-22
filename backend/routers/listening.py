@@ -117,17 +117,26 @@ def recompute_taste_profile(current_user: User = Depends(get_current_user), db: 
 
 
 def _recompute_taste_vector(user: User, db: Session) -> TasteProfileResponse:
-    """Average embeddings of top-played songs into a single taste vector."""
+    """Average the embeddings of the most played songs (topped up with saved ones) into a unit vector.
+
+    Only songs actually played count: ranking the whole library by play count filled the profile
+    with never-played songs whenever fewer than TASTE_HISTORY_LIMIT had been played, so the taste
+    vector drifted to the library average and the saved-songs fallback never ran."""
     top_songs = (
         db.query(Song)
-        .filter(Song.user_id == user.id, Song.embedding.isnot(None))
-        .order_by(desc(Song.play_count))
+        .filter(Song.user_id == user.id, Song.embedding.isnot(None), Song.play_count > 0)
+        .order_by(desc(Song.play_count), Song.id)
         .limit(settings.TASTE_HISTORY_LIMIT)
         .all()
     )
 
     if len(top_songs) < 5:
-        saved_songs = db.query(Song).filter(Song.user_id == user.id, Song.embedding.isnot(None), Song.saved).all()
+        saved_songs = (
+            db.query(Song)
+            .filter(Song.user_id == user.id, Song.embedding.isnot(None), Song.saved)
+            .order_by(Song.id)
+            .all()
+        )
         seen_ids = {s.id for s in top_songs}
         for s in saved_songs:
             if s.id not in seen_ids:
@@ -144,10 +153,14 @@ def _recompute_taste_vector(user: User, db: Session) -> TasteProfileResponse:
     vectors = []
     for song in top_songs:
         try:
-            vec = json.loads(song.embedding)
-            vectors.append(np.array(vec, dtype=np.float32))
-        except (json.JSONDecodeError, TypeError):
+            vectors.append(np.array(json.loads(song.embedding), dtype=np.float32))
+        except (json.JSONDecodeError, TypeError, ValueError):
             continue
+    if vectors:
+        # Embeddings of different sizes (a model change) cannot be averaged: keep the common one.
+        dims = [v.shape for v in vectors]
+        common = max(set(dims), key=dims.count)
+        vectors = [v for v in vectors if v.shape == common]
 
     if not vectors:
         user.taste_vector = None
@@ -155,7 +168,11 @@ def _recompute_taste_vector(user: User, db: Session) -> TasteProfileResponse:
         db.commit()
         return TasteProfileResponse(has_taste=False, songs_used=0)
 
-    taste = np.mean(vectors, axis=0).tolist()
+    mean = np.mean(vectors, axis=0)
+    norm = float(np.linalg.norm(mean))
+    # Unit length, like the query embedding it is blended with: the mean of unit vectors is
+    # shorter, which silently shrank the effective TASTE_WEIGHT.
+    taste = (mean / norm if norm > 0 else mean).tolist()
     user.taste_vector = json.dumps(taste)
     user.taste_updated_at = datetime.now(UTC).replace(tzinfo=None)
     db.commit()

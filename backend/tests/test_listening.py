@@ -1,3 +1,5 @@
+import pytest
+
 from tests.conftest import create_test_song
 
 
@@ -191,7 +193,7 @@ def test_recompute_taste_profile_averages_song_embeddings(test_client, test_user
     db = TestSessionLocal()
     stored = json.loads(db.get(User, test_user.id).taste_vector)
     db.close()
-    assert stored == [1.0, 1.0, 0.0]
+    assert stored == pytest.approx([2**-0.5, 2**-0.5, 0.0])  # mean [1, 1, 0], scaled to unit length
 
     status = test_client.get("/api/listening/taste", headers=auth_headers).json()
     assert status["has_taste"] is True
@@ -224,6 +226,39 @@ def test_taste_recompute_cadence_counts_only_this_users_events(test_client, test
 
     assert messages[:9] == [""] * 9
     assert messages[9] == "Taste vector recomputed (after 10 events)"
+
+
+def test_taste_ignores_never_played_songs(test_client, test_user, auth_headers):
+    """One played song among many unplayed ones: the profile is that song, not the library average."""
+    import json
+
+    from models import User
+    from tests.conftest import TestSessionLocal
+
+    _add_songs_with_embeddings(test_user.id, 8, play_counts=[0, 0, 0, 4, 0, 0, 0, 0])
+
+    body = test_client.post("/api/listening/taste/recompute", headers=auth_headers).json()
+
+    db = TestSessionLocal()
+    stored = json.loads(db.get(User, test_user.id).taste_vector)
+    db.close()
+    assert body["songs_used"] == 1
+    assert stored == pytest.approx([3 / 10**0.5, 1 / 10**0.5, 0.0])  # song 3's [3, 1, 0], unit length
+
+
+def test_taste_falls_back_to_saved_songs(test_client, test_user, auth_headers):
+    from models import Song
+    from tests.conftest import TestSessionLocal
+
+    ids = _add_songs_with_embeddings(test_user.id, 6)
+    db = TestSessionLocal()
+    db.get(Song, ids[2]).saved = True
+    db.commit()
+    db.close()
+
+    body = test_client.post("/api/listening/taste/recompute", headers=auth_headers).json()
+
+    assert body == {"has_taste": True, "songs_used": 1, "updated_at": body["updated_at"]}
 
 
 def test_taste_endpoints_require_auth(test_client):
