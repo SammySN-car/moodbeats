@@ -55,3 +55,45 @@ def test_mood_map_limits_each_mood(test_client, test_user, auth_headers, test_db
 def test_mood_map_requires_auth(test_client):
     response = test_client.get("/api/analytics/mood-map")
     assert response.status_code in (401, 403)
+
+
+def _songs_with_counts(user_id, rows):
+    from tests.conftest import TestSessionLocal, create_test_song
+
+    db = TestSessionLocal()
+    ids = {}
+    for title, plays, skips, listen in rows:
+        song = create_test_song(db, user_id, title=title)
+        song.play_count, song.skip_count, song.total_listen_sec = plays, skips, listen
+        ids[title] = song.id
+    db.commit()
+    db.close()
+    return ids
+
+
+def test_top_songs_ranks_by_the_chosen_signal(test_client, test_user, auth_headers):
+    _songs_with_counts(
+        test_user.id,
+        [("Often", 9, 0, 100.0), ("Skipped", 1, 7, 5.0), ("Long", 2, 0, 900.0), ("Never", 0, 0, 0.0)],
+    )
+
+    def titles(by):
+        response = test_client.get("/api/analytics/top-songs", headers=auth_headers, params={"by": by})
+        assert response.status_code == 200
+        return [s["title"] for s in response.json()]
+
+    assert titles("plays") == ["Often", "Long", "Skipped"]
+    assert titles("skips") == ["Skipped"]
+    assert titles("listen_time") == ["Long", "Often", "Skipped"]
+
+    limited = test_client.get("/api/analytics/top-songs", headers=auth_headers, params={"limit": 1}).json()
+    assert [s["title"] for s in limited] == ["Often"]
+
+
+def test_top_songs_rejects_unknown_signal(test_client, test_user, auth_headers):
+    response = test_client.get("/api/analytics/top-songs", headers=auth_headers, params={"by": "likes"})
+    assert response.status_code == 422
+
+
+def test_top_songs_requires_auth(test_client):
+    assert test_client.get("/api/analytics/top-songs").status_code in (401, 403)

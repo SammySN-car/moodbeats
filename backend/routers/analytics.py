@@ -1,9 +1,12 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import and_, func, not_
 from sqlalchemy.orm import Session
 
 from database import get_db
 from models import Song, User
+from schemas import SongResponse
 from utils.auth import get_current_user
 
 router = APIRouter(prefix="/api/analytics", tags=["Analytics"])
@@ -64,3 +67,28 @@ def get_library_stats(current_user: User = Depends(get_current_user), db: Sessio
         "avg_tempo_bpm": round(float(avg_tempo), 1),
         "avg_energy_pct": round(float(avg_energy) * 100, 1),
     }
+
+
+_TOP_SONG_COLUMNS = {
+    "plays": Song.play_count,
+    "skips": Song.skip_count,
+    "listen_time": Song.total_listen_sec,
+}
+
+
+@router.get("/top-songs", response_model=list[SongResponse])
+def get_top_songs(
+    by: Literal["plays", "skips", "listen_time"] = "plays",
+    limit: int = Query(default=10, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """The user's most played, most skipped, or longest listened songs. Songs with a zero count are left out."""
+    column = _TOP_SONG_COLUMNS[by]
+    return (
+        db.query(Song)
+        .filter(Song.user_id == current_user.id, column > 0)
+        .order_by(column.desc(), Song.id)
+        .limit(limit)
+        .all()
+    )
