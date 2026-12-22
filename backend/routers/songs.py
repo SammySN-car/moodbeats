@@ -1,4 +1,5 @@
 import json
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_
@@ -199,38 +200,54 @@ def import_itunes_song(
     return new_song
 
 
-def _library_query(db: Session, user_id: int, mood: str | None, q: str | None):
-    """The user's songs, optionally narrowed to one mood and to titles or artists matching q."""
+def _library_query(db: Session, user_id: int, mood: str | None, q: str | None, saved: bool | None = None):
+    """The user's songs, optionally narrowed to one mood, to titles or artists matching q, and by saved."""
     query = db.query(Song).filter(Song.user_id == user_id)
     if mood:
         query = query.filter(Song.mood == mood.lower())
     if q and q.strip():
         pattern = f"%{q.strip()}%"
         query = query.filter(or_(Song.title.ilike(pattern), Song.artist.ilike(pattern)))
+    if saved is not None:
+        query = query.filter(Song.saved == saved)
     return query
+
+
+_SONG_SORTS = {
+    "newest": (Song.created_at.desc(), Song.id.desc()),
+    "oldest": (Song.created_at.asc(), Song.id.asc()),
+    "title": (Song.title.asc(), Song.id.asc()),
+    "artist": (Song.artist.asc(), Song.title.asc(), Song.id.asc()),
+    "most_played": (Song.play_count.desc(), Song.id.desc()),
+    "energy": (Song.energy.desc(), Song.id.desc()),
+    "valence": (Song.valence.desc(), Song.id.desc()),
+}
 
 
 @router.get("", response_model=list[SongResponse])
 def list_songs(
     mood: str | None = None,
     q: str | None = Query(default=None, max_length=200),
+    sort: Literal["newest", "oldest", "title", "artist", "most_played", "energy", "valence"] = "newest",
+    saved: bool | None = Query(default=None, description="Only saved (true) or only unsaved (false) songs"),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=200),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = _library_query(db, current_user.id, mood, q)
-    return query.order_by(Song.created_at.desc()).offset(offset).limit(limit).all()
+    query = _library_query(db, current_user.id, mood, q, saved)
+    return query.order_by(*_SONG_SORTS[sort]).offset(offset).limit(limit).all()
 
 
 @router.get("/count")
 def count_songs(
     mood: str | None = None,
     q: str | None = Query(default=None, max_length=200),
+    saved: bool | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return {"count": _library_query(db, current_user.id, mood, q).count()}
+    return {"count": _library_query(db, current_user.id, mood, q, saved).count()}
 
 
 def _first_itunes_field(title: str, artist: str, field: str) -> str | None:
