@@ -330,6 +330,18 @@ Completed: 2026-09-01
 
 ## 🐛 BUGS FOUND
 
+> ### 2026-12-22 -- Backend and player hardening, CI
+>
+> - **AI DJ answered with positions, not IDs**: the prompt listed songs without their IDs. It now carries `id=<db id>`; `utils/curation.py` validates IDs, explanations, score and suggestions, so a malformed answer no longer 500s after the playlist was saved.
+> - **Planner ranges** (`[null, null]`, strings, reversed, percentages) crashed `/generate` in the metadata filter; plans are now coerced field by field. Mood keywords match whole words ("crystal" no longer means sad).
+> - **Taste vector** was the library average (unplayed songs filled the top 50); now played, then saved, songs only, unit length. A taste vector of the wrong shape is ignored instead of failing `/generate`.
+> - **Listening counters** incremented in SQL (lost updates); history ties ordered by id; MMR honours `top_k`.
+> - **Player** sent a play at track start (every skip was also a play, YouTube plays counted twice, listen time 0); stale lookups could start the wrong track; YouTube kept playing in preview mode; pause did nothing in full mode.
+> - **Imports**: failed oEmbed lookups borrowed a random iTunes song's metadata; lyrics URLs were not encoded; Spotify playlist import linked "Stay" to "Stay With Me".
+> - **Auth**: emails case-insensitive; a wrong password no longer reloads `/login` and hides the error.
+> - **Perf**: playlists list batch-loads items (was ~250 queries per page); genre classifier script loaded once; library loaded only when FAISS returns nothing.
+> - **CI**: `.github/workflows/ci.yml` runs ruff, pytest (99) and vitest (32) + build.
+
 > ### 2026-12-08 -- History 500 from orphaned listening events
 >
 > - **GET /api/listening/history 500 (again)**: databases created before foreign keys were enforced hold listening events whose song was deleted (74 in the demo account). One such event failed the whole response because `HistoryItem.song` is required. Fixed by joining to `songs` so orphaned events are skipped; regression test `test_listening_history_skips_events_of_deleted_songs` recreates an orphan with foreign keys off.

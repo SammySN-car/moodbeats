@@ -1,6 +1,7 @@
 # MoodBeats — System Architecture, Flow Evolution & Optimization Audit (v5.2)
 
 > **STATUS (2026-09-30)**: This document is a historical v5.2 audit snapshot. Current source of truth: **`MOODBEATS_AI_CONTEXT.md` (v6.1)**.
+> Claims below that no longer hold (checked 2026-12-22): there is no `_normalize_song_key` deduplication and no "0 duplicates" guarantee; the YouTube resolver takes the first search hit without filtering; playlists target `MAX_PLAYLIST_SONGS` = 12 tracks, not 50; `MAX_NEW_DISCOVERIES` does not exist.
 > Changes since this audit: RRF fusion + MMR diversity replaced the 0.65/0.35 weighted sum; Ollama query planner (HyDE) added; knowledge base grew to 114K tracks with FAISS (89,740 vectors); `mood_classifier.py` replaced by `knowledge_service.py` + `scripts/genre_classifier.py`; frontend reorganized into `features/` modules with playlist detail pages; Spotify import now creates missing songs locally (Audio Features API deprecated).
 
 > **Document Version**: 5.2 (Production Architecture: PyTorch Hybrid RAG + Dual-Stream Audio Player)  

@@ -160,16 +160,24 @@ ollama pull llama3.2
 ## Testing
 
 ```bash
-# Backend (65 tests)
+# Backend (99 tests; ML models, Ollama and all HTTP lookups are replaced in tests)
 cd backend
+pip install -r requirements-ci.txt   # test-only deps: CPU torch, no transformers/librosa/FAISS
+ruff check . && ruff format --check .
 python -m pytest tests/ -q
 
-# Frontend (20 tests)
+# Frontend (32 tests)
 cd frontend
 npm run test
+npm run build
 ```
 
-**Current status: 85/85 passing**
+GitHub Actions (`.github/workflows/ci.yml`) runs the same lint, tests and build on every push
+and pull request. It needs no secrets and never calls Ollama, Spotify, iTunes or YouTube.
+
+Listening events: a track counts as a **play** when it finishes or is listened to for 30 s
+(paused time excluded), otherwise as a **skip**; each track is reported once. The taste vector
+averages the embeddings of played (then saved) songs only. Emails are case-insensitive.
 
 ## Key Features
 
