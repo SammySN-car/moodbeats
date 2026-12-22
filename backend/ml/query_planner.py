@@ -105,15 +105,23 @@ MOOD_MAP = {
 }
 
 
-def normalize_mood(raw_mood: str) -> str | None:
-    """Map a raw mood string to one of our 5 canonical moods."""
-    if not raw_mood:
+def _mentions(text: str, keyword: str) -> bool:
+    """Whether text contains keyword as a word (plural and -ed/-ing/-y forms included).
+
+    Plain substring tests matched inside other words: "cry" in "crystal", "fun" in "funeral",
+    "rave" in "brave", "bass" in "ambassador"."""
+    return re.search(rf"\b{re.escape(keyword)}(?:s|es|ed|ing|y)?\b", text) is not None
+
+
+def normalize_mood(raw_mood) -> str | None:
+    """Map a raw mood string to one of our canonical moods (None for anything unrecognised)."""
+    if not isinstance(raw_mood, str) or not raw_mood.strip():
         return None
     mood_lower = raw_mood.lower().strip()
     if mood_lower in MOOD_MAP:
         return MOOD_MAP[mood_lower]
     for key, val in MOOD_MAP.items():
-        if key in mood_lower or mood_lower in key:
+        if _mentions(mood_lower, key):
             return val
     return None
 
@@ -133,7 +141,7 @@ OVERRIDE_RULES = [
     # Romantic overrides (before chill, so "romantic dinner" stays romantic)
     (["romantic", "love song", "dinner", "wedding", "date night", "candlelit"], "chill"),
     # Sad overrides
-    (["sad", "heartbreak", "loss", "cry", "tears", "lonely", "breakup"], "sad"),
+    (["sad", "heartbreak", "loss", "cry", "crying", "tears", "lonely", "breakup"], "sad"),
     # Chill overrides (only if no romantic keywords present)
     (["lo-fi", "lofi", "study", "ambient", "sleep", "relax", "calm"], "chill"),
 ]
@@ -149,7 +157,7 @@ def _override_mood_from_keywords(user_prompt: str, ollama_mood: str) -> str:
 
     for keywords, correct_mood in OVERRIDE_RULES:
         for kw in keywords:
-            if kw in prompt_lower and ollama_mood != correct_mood:
+            if _mentions(prompt_lower, kw) and ollama_mood != correct_mood:
                 logger.info("Keyword %r overrides mood %r -> %r", kw, ollama_mood, correct_mood)
                 return correct_mood
 
@@ -161,7 +169,7 @@ def _detect_stale_response(plan: dict, user_prompt: str) -> bool:
     Detect if Ollama returned a stale/cached response from a previous query.
     Returns True if the response looks wrong for this query.
     """
-    hyde = plan.get("hyde_description", "").lower()
+    hyde = plan["hyde_description"].lower()
     prompt_lower = user_prompt.lower()
 
     # Check 1: If HyDE contains words that contradict the prompt
@@ -169,8 +177,8 @@ def _detect_stale_response(plan: dict, user_prompt: str) -> bool:
     romantic_words = ["romantic", "tender", "ballad", "candlelit", "intimate", "wedding"]
     party_words = ["party", "dance", "summer", "upbeat", "fun", "banger"]
 
-    has_romantic_hyde = any(w in hyde for w in romantic_words)
-    has_party_prompt = any(w in prompt_lower for w in party_words)
+    has_romantic_hyde = any(_mentions(hyde, w) for w in romantic_words)
+    has_party_prompt = any(_mentions(prompt_lower, w) for w in party_words)
 
     if has_romantic_hyde and has_party_prompt:
         logger.info("Stale planner response: romantic HyDE for party prompt")
@@ -181,11 +189,44 @@ def _detect_stale_response(plan: dict, user_prompt: str) -> bool:
     energetic_kw = ["phonk", "drift", "gym", "workout", "edm", "festival", "metal"]
     happy_kw = ["party", "dance", "fun", "summer", "pop"]
 
-    if mood == "romantic" and any(w in prompt_lower for w in energetic_kw + happy_kw):
+    if mood == "romantic" and any(_mentions(prompt_lower, w) for w in energetic_kw + happy_kw):
         logger.info("Stale planner response: romantic mood for energetic/happy prompt")
         return True
 
     return False
+
+
+def _clean_range(raw, default: list, upper: float) -> list:
+    """Two ascending numbers within [0, upper]; the default for anything else.
+
+    The model answers with nulls, strings, reversed pairs and percentages ([70, 100] for energy).
+    Unchecked, these raised TypeError in the metadata filter and failed the whole request."""
+    if not isinstance(raw, list | tuple) or len(raw) != 2:
+        return list(default)
+    try:
+        low, high = sorted(float(v) for v in raw)
+    except (TypeError, ValueError):
+        return list(default)
+    if low != low or high != high:  # NaN
+        return list(default)
+    if upper == 1.0 and 1.0 < high <= 100.0:
+        low, high = low / 100.0, high / 100.0
+    return [max(0.0, min(upper, low)), max(0.0, min(upper, high))]
+
+
+def _validate_plan(plan, fallback: dict) -> dict:
+    """Coerce the model's plan to the expected types, using fallback's values for bad fields."""
+    if not isinstance(plan, dict):
+        return dict(fallback)
+    hyde = plan.get("hyde_description")
+    keywords = plan.get("keywords")
+    return {
+        "hyde_description": hyde.strip() if isinstance(hyde, str) else fallback["hyde_description"],
+        "mood": normalize_mood(plan.get("mood")) or fallback["mood"],
+        "tempo_range": _clean_range(plan.get("tempo_range"), fallback["tempo_range"], 250.0),
+        "energy_range": _clean_range(plan.get("energy_range"), fallback["energy_range"], 1.0),
+        "keywords": [k for k in keywords if isinstance(k, str)] if isinstance(keywords, list) else fallback["keywords"],
+    }
 
 
 def decompose_query(user_prompt: str) -> dict:
@@ -244,24 +285,7 @@ Respond in valid JSON ONLY."""
             {"num_predict": 500, "temperature": 0.5, "repeat_penalty": 1.2},
         )
         if raw_response is not None:
-            plan = json.loads(raw_response)
-
-            validated_plan = {
-                "hyde_description": plan.get("hyde_description", ""),
-                "mood": normalize_mood(plan.get("mood")),
-                "tempo_range": plan.get("tempo_range", [0, 200]),
-                "energy_range": plan.get("energy_range", [0.0, 1.0]),
-                "keywords": plan.get("keywords", []),
-            }
-
-            tr = validated_plan["tempo_range"]
-            if not isinstance(tr, list) or len(tr) != 2:
-                validated_plan["tempo_range"] = [0, 200]
-            er = validated_plan["energy_range"]
-            if not isinstance(er, list) or len(er) != 2:
-                validated_plan["energy_range"] = [0.0, 1.0]
-            if not isinstance(validated_plan["keywords"], list):
-                validated_plan["keywords"] = []
+            validated_plan = _validate_plan(json.loads(raw_response), DEFAULT_PLAN)
 
             # Ollama's KV cache can replay the previous query's plan: retry once, hotter.
             if _detect_stale_response(validated_plan, user_prompt):
@@ -270,36 +294,29 @@ Respond in valid JSON ONLY."""
                     retry_prompt = planner_prompt.replace(_nonce, _nonce2)
                     raw2 = generate_json(retry_prompt, {"num_predict": 500, "temperature": 0.6, "repeat_penalty": 1.5})
                     if raw2 is not None:
-                        plan2 = json.loads(raw2)
-                        validated_plan = {
-                            "hyde_description": plan2.get("hyde_description", validated_plan["hyde_description"]),
-                            "mood": normalize_mood(plan2.get("mood")) or validated_plan["mood"],
-                            "tempo_range": plan2.get("tempo_range", validated_plan["tempo_range"]),
-                            "energy_range": plan2.get("energy_range", validated_plan["energy_range"]),
-                            "keywords": plan2.get("keywords", validated_plan["keywords"]),
-                        }
+                        validated_plan = _validate_plan(json.loads(raw2), validated_plan)
                 except Exception:
                     logger.warning("Planner retry failed", exc_info=True)
 
             validated_plan["mood"] = _override_mood_from_keywords(user_prompt, validated_plan["mood"])
 
             # If mood was overridden, fix HyDE if it contradicts the new mood
-            hyde_lower = validated_plan.get("hyde_description", "").lower()
+            hyde_lower = validated_plan["hyde_description"].lower()
             corrected_mood = validated_plan["mood"]
             if corrected_mood == "euphoric" and any(
-                w in hyde_lower for w in ["romantic", "tender", "ballad", "candlelit", "intimate"]
+                _mentions(hyde_lower, w) for w in ["romantic", "tender", "ballad", "candlelit", "intimate"]
             ):
                 validated_plan["hyde_description"] = (
                     "An upbeat pop anthem with catchy hooks, bright synths, danceable groove for: " + user_prompt
                 )
             elif corrected_mood == "energetic" and any(
-                w in hyde_lower for w in ["romantic", "tender", "ballad", "soft", "mellow"]
+                _mentions(hyde_lower, w) for w in ["romantic", "tender", "ballad", "soft", "mellow"]
             ):
                 validated_plan["hyde_description"] = (
                     "A high-energy track with driving beats, powerful bass, intense atmosphere for: " + user_prompt
                 )
             elif corrected_mood == "sad" and any(
-                w in hyde_lower for w in ["upbeat", "dance", "party", "fun", "bright"]
+                _mentions(hyde_lower, w) for w in ["upbeat", "dance", "party", "fun", "bright"]
             ):
                 validated_plan["hyde_description"] = (
                     "A melancholic song with emotional vocals, slow tempo, minor key, introspective atmosphere for: "
