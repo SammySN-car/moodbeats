@@ -150,3 +150,82 @@ def test_listening_event_nonexistent_song(test_client, test_user, auth_headers):
 def test_listening_requires_auth(test_client):
     response = test_client.get("/api/listening/history")
     assert response.status_code in (401, 403)
+
+
+def _add_songs_with_embeddings(user_id, count, play_counts=None):
+    import json
+
+    from tests.conftest import TestSessionLocal, create_test_song
+
+    db = TestSessionLocal()
+    ids = []
+    for i in range(count):
+        song = create_test_song(db, user_id, title=f"Taste {i}")
+        song.embedding = json.dumps([float(i), 1.0, 0.0])
+        song.play_count = (play_counts or [0] * count)[i]
+        ids.append(song.id)
+    db.commit()
+    db.close()
+    return ids
+
+
+def test_taste_profile_starts_empty(test_client, test_user, auth_headers):
+    response = test_client.get("/api/listening/taste", headers=auth_headers)
+    assert response.status_code == 200
+    assert response.json() == {"has_taste": False, "songs_used": None, "updated_at": None}
+
+
+def test_recompute_taste_profile_averages_song_embeddings(test_client, test_user, auth_headers):
+    import json
+
+    from models import User
+    from tests.conftest import TestSessionLocal
+
+    _add_songs_with_embeddings(test_user.id, 3, play_counts=[5, 3, 1])
+
+    response = test_client.post("/api/listening/taste/recompute", headers=auth_headers)
+    assert response.status_code == 200
+    assert response.json()["has_taste"] is True
+    assert response.json()["songs_used"] == 3
+
+    db = TestSessionLocal()
+    stored = json.loads(db.get(User, test_user.id).taste_vector)
+    db.close()
+    assert stored == [1.0, 1.0, 0.0]
+
+    status = test_client.get("/api/listening/taste", headers=auth_headers).json()
+    assert status["has_taste"] is True
+    assert status["updated_at"] is not None
+
+
+def test_taste_recompute_cadence_counts_only_this_users_events(test_client, test_user, auth_headers):
+    from models import ListeningEvent, User
+    from tests.conftest import TestSessionLocal, create_test_song
+
+    (song_id,) = _add_songs_with_embeddings(test_user.id, 1)
+
+    # Another user's activity pushes the global event id forward.
+    db = TestSessionLocal()
+    other = User(name="Other", email="other@example.com", password_hash="x")
+    db.add(other)
+    db.commit()
+    other_song = create_test_song(db, other.id, title="Theirs")
+    for _ in range(3):
+        db.add(ListeningEvent(user_id=other.id, song_id=other_song.id, event_type="play"))
+    db.commit()
+    db.close()
+
+    messages = []
+    for _ in range(10):
+        response = test_client.post(
+            "/api/listening/event", headers=auth_headers, json={"song_id": song_id, "event_type": "play"}
+        )
+        messages.append(response.json()["message"])
+
+    assert messages[:9] == [""] * 9
+    assert messages[9] == "Taste vector recomputed (after 10 events)"
+
+
+def test_taste_endpoints_require_auth(test_client):
+    assert test_client.get("/api/listening/taste").status_code in (401, 403)
+    assert test_client.post("/api/listening/taste/recompute").status_code in (401, 403)

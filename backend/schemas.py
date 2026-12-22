@@ -182,8 +182,8 @@ class ListeningEventResponse(BaseModel):
 
 
 class TasteProfileResponse(BaseModel):
-    """Returned after taste vector is recomputed."""
+    """State of the user's taste vector; songs_used is set only right after a recompute."""
 
     has_taste: bool
-    songs_used: int
+    songs_used: int | None = None
     updated_at: datetime | None = None

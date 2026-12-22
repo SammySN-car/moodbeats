@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import desc
+from sqlalchemy import desc, func
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -21,7 +21,7 @@ from utils.auth import get_current_user
 router = APIRouter(prefix="/api/listening", tags=["Listening Feedback"])
 logger = logging.getLogger(__name__)
 
-# The taste vector is recomputed on every Nth recorded event, not on each one.
+# The taste vector is recomputed on every Nth event a user records, not on each one.
 TASTE_RECOMPUTE_INTERVAL = 10
 
 
@@ -66,10 +66,12 @@ def record_listening_event(
 
     db.commit()
 
+    # Counted per user: the global event id would recompute on other users' activity.
+    user_events = db.query(func.count(ListeningEvent.id)).filter(ListeningEvent.user_id == current_user.id).scalar()
     message = ""
-    if event.id % TASTE_RECOMPUTE_INTERVAL == 0:
+    if user_events % TASTE_RECOMPUTE_INTERVAL == 0:
         _recompute_taste_vector(current_user, db)
-        message = f"Taste vector recomputed (after {event.id} events)"
+        message = f"Taste vector recomputed (after {user_events} events)"
 
     return ListeningEventResponse(
         play_count=song.play_count,
@@ -98,6 +100,20 @@ def get_listening_history(
         .all()
     )
     return events
+
+
+@router.get("/taste", response_model=TasteProfileResponse)
+def get_taste_profile(current_user: User = Depends(get_current_user)):
+    """Whether the user has a taste vector biasing their playlists, and when it was last computed.
+
+    songs_used is not stored, so it is null here; POST /taste/recompute reports it."""
+    return TasteProfileResponse(has_taste=bool(current_user.taste_vector), updated_at=current_user.taste_updated_at)
+
+
+@router.post("/taste/recompute", response_model=TasteProfileResponse)
+def recompute_taste_profile(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Rebuild the taste vector now instead of waiting for the next automatic recompute."""
+    return _recompute_taste_vector(current_user, db)
 
 
 def _recompute_taste_vector(user: User, db: Session) -> TasteProfileResponse:
