@@ -1,7 +1,8 @@
 import json
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from config import settings
@@ -20,7 +21,10 @@ from models import Playlist, PlaylistItem, Song, User
 from schemas import (
     MoodPromptRequest,
     PlaylistCreate,
+    PlaylistReorder,
     PlaylistResponse,
+    PlaylistSongsAdd,
+    PlaylistUpdate,
     SpotifyPlaylistImportRequest,
     SpotifyPlaylistImportResponse,
     SuggestedSong,
@@ -32,15 +36,18 @@ router = APIRouter(prefix="/api/playlists", tags=["Playlists"])
 
 
 @router.get("", response_model=list[PlaylistResponse])
-def list_playlists(limit: int = 20, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """List the user's previously generated playlists."""
-    playlists = (
-        db.query(Playlist)
-        .filter(Playlist.user_id == current_user.id)
-        .order_by(Playlist.created_at.desc())
-        .limit(limit)
-        .all()
-    )
+def list_playlists(
+    limit: int = Query(default=20, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    is_auto: bool | None = Query(default=None, description="Only AI-generated (true) or only manual/imported (false)"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List the user's playlists, newest first."""
+    query = db.query(Playlist).filter(Playlist.user_id == current_user.id)
+    if is_auto is not None:
+        query = query.filter(Playlist.is_auto == is_auto)
+    playlists = query.order_by(Playlist.created_at.desc(), Playlist.id.desc()).offset(offset).limit(limit).all()
     result = []
     for pl in playlists:
         pl.items = [item for item in pl.items if item.song is not None]
@@ -52,14 +59,113 @@ def list_playlists(limit: int = 20, current_user: User = Depends(get_current_use
     return result
 
 
+def _get_own_playlist(db: Session, playlist_id: int, user_id: int) -> Playlist:
+    pl = db.query(Playlist).filter(Playlist.id == playlist_id, Playlist.user_id == user_id).first()
+    if not pl:
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    return pl
+
+
+def _check_own_songs(db: Session, song_ids: list[int], user_id: int) -> None:
+    owned = {sid for (sid,) in db.query(Song.id).filter(Song.id.in_(song_ids), Song.user_id == user_id).all()}
+    invalid_ids = [sid for sid in song_ids if sid not in owned]
+    if invalid_ids:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid song IDs: {invalid_ids}. You can only add your own songs."
+        )
+
+
 @router.get("/{playlist_id}", response_model=PlaylistResponse)
 def get_playlist(playlist_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Get a single playlist with all its tracks."""
-    pl = db.query(Playlist).filter(Playlist.id == playlist_id, Playlist.user_id == current_user.id).first()
-    if not pl:
-        raise HTTPException(status_code=404, detail="Playlist not found")
+    pl = _get_own_playlist(db, playlist_id, current_user.id)
     pl.items = [item for item in pl.items if item.song is not None]
     return PlaylistResponse.model_validate(pl)
+
+
+@router.patch("/{playlist_id}", response_model=PlaylistResponse)
+def update_playlist(
+    playlist_id: int,
+    data: PlaylistUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Rename a playlist or change its description. Omitted fields are left unchanged."""
+    pl = _get_own_playlist(db, playlist_id, current_user.id)
+    changes = data.model_dump(exclude_unset=True)
+    if changes.get("name") is None:
+        changes.pop("name", None)  # a playlist always keeps a name
+    for field, value in changes.items():
+        setattr(pl, field, value)
+    db.commit()
+    db.refresh(pl)
+    return pl
+
+
+@router.post("/{playlist_id}/songs", response_model=PlaylistResponse)
+def add_playlist_songs(
+    playlist_id: int,
+    data: PlaylistSongsAdd,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Append songs to the end of a playlist. Songs already in it are skipped."""
+    pl = _get_own_playlist(db, playlist_id, current_user.id)
+    _check_own_songs(db, data.song_ids, current_user.id)
+
+    present = {item.song_id for item in pl.items}
+    last_position = db.query(func.max(PlaylistItem.position)).filter(PlaylistItem.playlist_id == pl.id).scalar() or 0
+    for song_id in dict.fromkeys(data.song_ids):
+        if song_id in present:
+            continue
+        last_position += 1
+        db.add(PlaylistItem(playlist_id=pl.id, song_id=song_id, position=last_position))
+    db.commit()
+    db.refresh(pl)
+    return pl
+
+
+@router.delete("/{playlist_id}/songs/{song_id}", response_model=PlaylistResponse)
+def remove_playlist_song(
+    playlist_id: int,
+    song_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove a song from a playlist (the song stays in the library) and close the gap in positions."""
+    pl = _get_own_playlist(db, playlist_id, current_user.id)
+    items = [item for item in pl.items if item.song_id == song_id]
+    if not items:
+        raise HTTPException(status_code=404, detail="Song is not in this playlist")
+    for item in items:
+        db.delete(item)
+    db.flush()
+    db.refresh(pl)
+    for position, item in enumerate(pl.items, start=1):
+        item.position = position
+    db.commit()
+    db.refresh(pl)
+    return pl
+
+
+@router.put("/{playlist_id}/order", response_model=PlaylistResponse)
+def reorder_playlist(
+    playlist_id: int,
+    data: PlaylistReorder,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Set the playlist's track order."""
+    pl = _get_own_playlist(db, playlist_id, current_user.id)
+    items_by_song = {item.song_id: item for item in pl.items}
+    if len(data.song_ids) != len(set(data.song_ids)) or set(data.song_ids) != set(items_by_song):
+        raise HTTPException(status_code=400, detail="song_ids must list every song in the playlist exactly once")
+    for position, song_id in enumerate(data.song_ids, start=1):
+        items_by_song[song_id].position = position
+    db.commit()
+    db.expire(pl, ["items"])
+    db.refresh(pl)
+    return pl
 
 
 @router.post("", response_model=PlaylistResponse, status_code=status.HTTP_201_CREATED)
@@ -68,14 +174,7 @@ def create_playlist(
 ):
     """Create a playlist from a list of song IDs."""
     if data.song_ids:
-        user_song_ids = {
-            s.id for s in db.query(Song.id).filter(Song.id.in_(data.song_ids), Song.user_id == current_user.id).all()
-        }
-        invalid_ids = [sid for sid in data.song_ids if sid not in user_song_ids]
-        if invalid_ids:
-            raise HTTPException(
-                status_code=400, detail=f"Invalid song IDs: {invalid_ids}. You can only add your own songs."
-            )
+        _check_own_songs(db, data.song_ids, current_user.id)
 
     new_playlist = Playlist(user_id=current_user.id, name=data.name, is_auto=False)
     db.add(new_playlist)
@@ -92,10 +191,7 @@ def create_playlist(
 @router.delete("/{playlist_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_playlist(playlist_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Delete a playlist."""
-    playlist = db.query(Playlist).filter(Playlist.id == playlist_id, Playlist.user_id == current_user.id).first()
-    if not playlist:
-        raise HTTPException(status_code=404, detail="Playlist not found")
-    db.delete(playlist)
+    db.delete(_get_own_playlist(db, playlist_id, current_user.id))
     db.commit()
 
 

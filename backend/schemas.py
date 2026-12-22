@@ -95,6 +95,21 @@ class PlaylistCreate(BaseModel):
     song_ids: list[int] = Field(default_factory=list)
 
 
+class PlaylistUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class PlaylistSongsAdd(BaseModel):
+    song_ids: list[int] = Field(..., min_length=1, max_length=500)
+
+
+class PlaylistReorder(BaseModel):
+    """The playlist's song IDs in their new order; it must list every song exactly once."""
+
+    song_ids: list[int]
+
+
 class PlaylistItemResponse(BaseModel):
     id: int
     position: int
