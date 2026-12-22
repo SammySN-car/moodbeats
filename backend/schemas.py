@@ -95,6 +95,21 @@ class PlaylistCreate(BaseModel):
     song_ids: list[int] = Field(default_factory=list)
 
 
+class PlaylistUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class PlaylistSongsAdd(BaseModel):
+    song_ids: list[int] = Field(..., min_length=1, max_length=500)
+
+
+class PlaylistReorder(BaseModel):
+    """The playlist's song IDs in their new order; it must list every song exactly once."""
+
+    song_ids: list[int]
+
+
 class PlaylistItemResponse(BaseModel):
     id: int
     position: int
@@ -115,6 +130,20 @@ class PlaylistResponse(BaseModel):
     quality_score: int | None = None
     quality_notes: str | None = None
     model_config = ConfigDict(from_attributes=True)
+
+
+class SpotifyPlaylistImportRequest(BaseModel):
+    spotify_url: str = Field(..., description="Spotify playlist URL")
+
+
+class SpotifyPlaylistImportResponse(BaseModel):
+    playlist_id: int
+    playlist_name: str
+    total_tracks: int
+    imported_new: int
+    linked_existing: int
+    failed: int
+    failed_samples: list[str] = Field(default_factory=list)
 
 
 class MoodPromptRequest(BaseModel):
@@ -153,8 +182,8 @@ class ListeningEventResponse(BaseModel):
 
 
 class TasteProfileResponse(BaseModel):
-    """Returned after taste vector is recomputed."""
+    """State of the user's taste vector; songs_used is set only right after a recompute."""
 
     has_taste: bool
-    songs_used: int
+    songs_used: int | None = None
     updated_at: datetime | None = None

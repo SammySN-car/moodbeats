@@ -2,14 +2,8 @@ import io
 import re
 import subprocess
 
-import librosa
 import numpy as np
 import requests
-import scipy.io.wavfile
-
-# ══════════════════════════════════════════════════════════════
-#  Unified iTunes Search — single source of truth
-# ══════════════════════════════════════════════════════════════
 
 
 def search_itunes(query: str, entity: str = "song", limit: int = 5) -> list[dict]:
@@ -86,10 +80,6 @@ def search_artist_discography(name: str, limit: int = 50) -> list[dict]:
     return output
 
 
-# ══════════════════════════════════════════════════════════════
-#  YouTube — via yt-dlp (replaces fragile HTML scraping)
-# ══════════════════════════════════════════════════════════════
-
 _yt_cache = {}
 
 
@@ -127,11 +117,6 @@ def find_youtube_video_id(artist: str, title: str) -> str | None:
     return None
 
 
-# ══════════════════════════════════════════════════════════════
-#  Audio Feature Extraction
-# ══════════════════════════════════════════════════════════════
-
-
 def extract_audio_features_from_preview(preview_url: str | None) -> tuple[float, float, float, float]:
     """
     Downloads 30s audio stream into RAM and extracts:
@@ -143,10 +128,19 @@ def extract_audio_features_from_preview(preview_url: str | None) -> tuple[float,
     if not preview_url:
         return 120.0, 0.5, 0.5, 0.5
     try:
+        # Imported here: librosa takes seconds to import and only this function needs it.
+        import librosa
+        import scipy.io.wavfile
+
         audio_data = requests.get(preview_url, timeout=6).content
         cmd = ["ffmpeg", "-i", "pipe:0", "-f", "wav", "-ar", "22050", "-ac", "1", "pipe:1"]
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        wav_bytes, _ = proc.communicate(input=audio_data)
+        try:
+            wav_bytes, _ = proc.communicate(input=audio_data, timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()  # a stuck decoder must not hold the request (and the process) forever
+            proc.communicate()
+            raise
 
         sr, y = scipy.io.wavfile.read(io.BytesIO(wav_bytes))
         y = y.astype(np.float32) / 32768.0
@@ -179,18 +173,24 @@ def extract_audio_features_from_preview(preview_url: str | None) -> tuple[float,
 def fetch_spotify_track_info(spotify_url: str) -> dict:
     """Fetch track metadata & all 4 audio features in-memory with zero disk storage."""
     track_id = parse_track_id(spotify_url)
+    # oEmbed is asked about the canonical URL: "spotify:track:..." URIs are not accepted there, and a
+    # raw "?si=...&..." share link pasted into the query string was split into separate parameters.
+    canonical_url = f"https://open.spotify.com/track/{track_id}"
 
-    title = "Unknown Track"
+    title = None
     album_art = None
 
     # 1. Spotify Title & Cover Art via Public oEmbed
     try:
         oembed_resp = requests.get(
-            f"https://open.spotify.com/oembed?url={spotify_url}", headers={"User-Agent": "Mozilla/5.0"}, timeout=8
+            "https://open.spotify.com/oembed",
+            params={"url": canonical_url},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=8,
         )
         if oembed_resp.status_code == 200:
             oembed_data = oembed_resp.json()
-            title = oembed_data.get("title", "Unknown Track")
+            title = oembed_data.get("title") or None
             album_art = oembed_data.get("thumbnail_url")
     except Exception:
         pass
@@ -200,7 +200,9 @@ def fetch_spotify_track_info(spotify_url: str) -> dict:
     duration_sec = 180.0
     preview_url = None
 
-    results = search_itunes(title, entity="song", limit=1)
+    # Without a title there is nothing to search for: searching "Unknown Track" attached some
+    # unrelated song's artist, preview and audio features to the import.
+    results = search_itunes(title, entity="song", limit=1) if title else []
     if results:
         item = results[0]
         artist = item.get("artistName", "Unknown Artist")
@@ -213,13 +215,13 @@ def fetch_spotify_track_info(spotify_url: str) -> dict:
     tempo, energy, danceability, valence = extract_audio_features_from_preview(preview_url)
 
     return {
-        "title": title,
+        "title": title or "Unknown Track",
         "artist": artist,
         "album_art_url": album_art,
         "preview_url": preview_url,
         "duration_sec": duration_sec,
         "spotify_id": track_id,
-        "spotify_url": spotify_url,
+        "spotify_url": canonical_url,
         "tempo": tempo,
         "energy": energy,
         "danceability": danceability,

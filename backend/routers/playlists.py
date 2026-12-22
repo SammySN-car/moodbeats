@@ -1,10 +1,9 @@
 import json
 import re
-import traceback
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func
+from sqlalchemy.orm import Session, selectinload
 
 from config import settings
 from database import get_db
@@ -19,45 +18,174 @@ from ml.rag_playlist_generator import (
     pytorch_database_rag_search,
 )
 from models import Playlist, PlaylistItem, Song, User
-from schemas import MoodPromptRequest, PlaylistCreate, PlaylistResponse, SuggestedSong
+from schemas import (
+    MoodPromptRequest,
+    PlaylistCreate,
+    PlaylistReorder,
+    PlaylistResponse,
+    PlaylistSongsAdd,
+    PlaylistUpdate,
+    SpotifyPlaylistImportRequest,
+    SpotifyPlaylistImportResponse,
+    SuggestedSong,
+)
 from utils.auth import get_current_user
+from utils.curation import (
+    clean_explanations,
+    clean_quality_score,
+    clean_recommendations,
+    clean_text,
+    resolve_ordered_ids,
+)
+from utils.spotify import extract_audio_features_from_preview
 
 router = APIRouter(prefix="/api/playlists", tags=["Playlists"])
 
 
 @router.get("", response_model=list[PlaylistResponse])
-def list_playlists(limit: int = 20, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """List the user's previously generated playlists."""
-    playlists = (
+def list_playlists(
+    limit: int = Query(default=20, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    is_auto: bool | None = Query(default=None, description="Only AI-generated (true) or only manual/imported (false)"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """List the user's playlists, newest first."""
+    # Items and their songs are loaded in two batched queries; lazy loading issued one query per
+    # playlist plus one per track (about 250 queries for a page of 20 twelve-track playlists).
+    query = (
         db.query(Playlist)
+        .options(selectinload(Playlist.items).selectinload(PlaylistItem.song))
         .filter(Playlist.user_id == current_user.id)
-        .order_by(Playlist.created_at.desc())
-        .limit(limit)
-        .all()
     )
+    if is_auto is not None:
+        query = query.filter(Playlist.is_auto == is_auto)
+    playlists = query.order_by(Playlist.created_at.desc(), Playlist.id.desc()).offset(offset).limit(limit).all()
     result = []
     for pl in playlists:
         try:
-            # Filter out items with deleted songs before validation
-            valid_items = [item for item in pl.items if item.song is not None]
-            pl.items = valid_items
-            resp = PlaylistResponse.model_validate(pl)
-            result.append(resp)
-        except Exception:
-            # Skip playlists that still fail validation
+            result.append(_playlist_response(pl))
+        except ValueError:
+            # One malformed legacy row must not hide the user's other playlists.
             continue
     return result
+
+
+def _playlist_response(pl: Playlist) -> PlaylistResponse:
+    """The playlist without items whose song no longer exists.
+
+    Filtered on the response, not on pl.items: assigning to the relationship marks the dropped
+    items as orphans, which the delete-orphan cascade would delete on the session's next commit."""
+    response = PlaylistResponse.model_validate(pl)
+    response.items = [item for item in response.items if item.song is not None]
+    return response
+
+
+def _get_own_playlist(db: Session, playlist_id: int, user_id: int) -> Playlist:
+    pl = db.query(Playlist).filter(Playlist.id == playlist_id, Playlist.user_id == user_id).first()
+    if not pl:
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    return pl
+
+
+def _check_own_songs(db: Session, song_ids: list[int], user_id: int) -> None:
+    owned = {sid for (sid,) in db.query(Song.id).filter(Song.id.in_(song_ids), Song.user_id == user_id).all()}
+    invalid_ids = [sid for sid in song_ids if sid not in owned]
+    if invalid_ids:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid song IDs: {invalid_ids}. You can only add your own songs."
+        )
 
 
 @router.get("/{playlist_id}", response_model=PlaylistResponse)
 def get_playlist(playlist_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Get a single playlist with all its tracks."""
-    pl = db.query(Playlist).filter(Playlist.id == playlist_id, Playlist.user_id == current_user.id).first()
-    if not pl:
-        raise HTTPException(status_code=404, detail="Playlist not found")
-    valid_items = [item for item in pl.items if item.song is not None]
-    pl.items = valid_items
-    return PlaylistResponse.model_validate(pl)
+    return _playlist_response(_get_own_playlist(db, playlist_id, current_user.id))
+
+
+@router.patch("/{playlist_id}", response_model=PlaylistResponse)
+def update_playlist(
+    playlist_id: int,
+    data: PlaylistUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Rename a playlist or change its description. Omitted fields are left unchanged."""
+    pl = _get_own_playlist(db, playlist_id, current_user.id)
+    changes = data.model_dump(exclude_unset=True)
+    if changes.get("name") is None:
+        changes.pop("name", None)  # a playlist always keeps a name
+    for field, value in changes.items():
+        setattr(pl, field, value)
+    db.commit()
+    db.refresh(pl)
+    return pl
+
+
+@router.post("/{playlist_id}/songs", response_model=PlaylistResponse)
+def add_playlist_songs(
+    playlist_id: int,
+    data: PlaylistSongsAdd,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Append songs to the end of a playlist. Songs already in it are skipped."""
+    pl = _get_own_playlist(db, playlist_id, current_user.id)
+    _check_own_songs(db, data.song_ids, current_user.id)
+
+    present = {item.song_id for item in pl.items}
+    last_position = db.query(func.max(PlaylistItem.position)).filter(PlaylistItem.playlist_id == pl.id).scalar() or 0
+    for song_id in dict.fromkeys(data.song_ids):
+        if song_id in present:
+            continue
+        last_position += 1
+        db.add(PlaylistItem(playlist_id=pl.id, song_id=song_id, position=last_position))
+    db.commit()
+    db.refresh(pl)
+    return pl
+
+
+@router.delete("/{playlist_id}/songs/{song_id}", response_model=PlaylistResponse)
+def remove_playlist_song(
+    playlist_id: int,
+    song_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Remove a song from a playlist (the song stays in the library) and close the gap in positions."""
+    pl = _get_own_playlist(db, playlist_id, current_user.id)
+    items = [item for item in pl.items if item.song_id == song_id]
+    if not items:
+        raise HTTPException(status_code=404, detail="Song is not in this playlist")
+    for item in items:
+        db.delete(item)
+    db.flush()
+    db.refresh(pl)
+    for position, item in enumerate(pl.items, start=1):
+        item.position = position
+    db.commit()
+    db.refresh(pl)
+    return pl
+
+
+@router.put("/{playlist_id}/order", response_model=PlaylistResponse)
+def reorder_playlist(
+    playlist_id: int,
+    data: PlaylistReorder,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Set the playlist's track order."""
+    pl = _get_own_playlist(db, playlist_id, current_user.id)
+    items_by_song = {item.song_id: item for item in pl.items}
+    if len(data.song_ids) != len(set(data.song_ids)) or set(data.song_ids) != set(items_by_song):
+        raise HTTPException(status_code=400, detail="song_ids must list every song in the playlist exactly once")
+    for position, song_id in enumerate(data.song_ids, start=1):
+        items_by_song[song_id].position = position
+    db.commit()
+    db.expire(pl, ["items"])
+    db.refresh(pl)
+    return pl
 
 
 @router.post("", response_model=PlaylistResponse, status_code=status.HTTP_201_CREATED)
@@ -66,14 +194,7 @@ def create_playlist(
 ):
     """Create a playlist from a list of song IDs."""
     if data.song_ids:
-        user_song_ids = {
-            s.id for s in db.query(Song.id).filter(Song.id.in_(data.song_ids), Song.user_id == current_user.id).all()
-        }
-        invalid_ids = [sid for sid in data.song_ids if sid not in user_song_ids]
-        if invalid_ids:
-            raise HTTPException(
-                status_code=400, detail=f"Invalid song IDs: {invalid_ids}. You can only add your own songs."
-            )
+        _check_own_songs(db, data.song_ids, current_user.id)
 
     new_playlist = Playlist(user_id=current_user.id, name=data.name, is_auto=False)
     db.add(new_playlist)
@@ -81,8 +202,7 @@ def create_playlist(
     db.refresh(new_playlist)
 
     for idx, song_id in enumerate(data.song_ids):
-        item = PlaylistItem(playlist_id=new_playlist.id, song_id=song_id, position=idx + 1)
-        db.add(item)
+        db.add(PlaylistItem(playlist_id=new_playlist.id, song_id=song_id, position=idx + 1))
     db.commit()
     db.refresh(new_playlist)
     return new_playlist
@@ -91,10 +211,7 @@ def create_playlist(
 @router.delete("/{playlist_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_playlist(playlist_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Delete a playlist."""
-    playlist = db.query(Playlist).filter(Playlist.id == playlist_id, Playlist.user_id == current_user.id).first()
-    if not playlist:
-        raise HTTPException(status_code=404, detail="Playlist not found")
-    db.delete(playlist)
+    db.delete(_get_own_playlist(db, playlist_id, current_user.id))
     db.commit()
 
 
@@ -102,98 +219,59 @@ def delete_playlist(playlist_id: int, current_user: User = Depends(get_current_u
 def generate_mood_playlist(
     payload: MoodPromptRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
-    try:
-        user_songs = db.query(Song).filter(Song.user_id == current_user.id).all()
+    plan = decompose_query(payload.prompt) if settings.PLANNER_ENABLED else None
 
-        plan = decompose_query(payload.prompt) if settings.PLANNER_ENABLED else None
+    taste_vec = None
+    if current_user.taste_vector:
+        try:
+            taste_vec = json.loads(current_user.taste_vector)
+        except (json.JSONDecodeError, TypeError):
+            taste_vec = None
 
-        # Load user taste vector if available
-        taste_vec = None
-        if current_user.taste_vector:
-            try:
-                taste_vec = json.loads(current_user.taste_vector)
-            except (json.JSONDecodeError, TypeError):
-                taste_vec = None
-
-        ranked_lib_songs = []
-        if faiss_service.is_loaded:
-            ranked_lib_songs = hybrid_faiss_rag_search(
-                payload.prompt, db, user_id=current_user.id, planner_plan=plan, taste_vector=taste_vec
-            )
-
-        # Resilient fallback if FAISS is unbuilt or returns empty
-        if not ranked_lib_songs:
-            ranked_lib_songs = pytorch_database_rag_search(
-                payload.prompt, user_songs, planner_plan=plan, taste_vector=taste_vec
-            )
-
-        curation = generate_ai_dj_synthesis(payload.prompt, ranked_lib_songs, planner_plan=plan)
-
-        enriched_discoveries = enrich_discovered_songs(curation.get("new_song_recommendations", []))
-
-        new_playlist = Playlist(
-            user_id=current_user.id,
-            name=curation.get("playlist_title", "AI Curated Playlist"),
-            description=curation.get("ai_dj_note", f"Vibe: {payload.prompt}"),
-            source_prompt=payload.prompt,
-            is_auto=True,
+    ranked_lib_songs = []
+    if faiss_service.is_loaded:
+        ranked_lib_songs = hybrid_faiss_rag_search(
+            payload.prompt, db, user_id=current_user.id, planner_plan=plan, taste_vector=taste_vec
         )
-        db.add(new_playlist)
-        db.commit()
-        db.refresh(new_playlist)
 
-        lib_song_map = {s.id: s for _, s in ranked_lib_songs}
-        ordered_ids_raw = curation.get("ordered_library_ids", [s.id for _, s in ranked_lib_songs])
+    # The FAISS index may be missing or hold none of this user's songs. The library is loaded only
+    # here: for a large library (the demo account has ~90K songs) it is the slowest step.
+    if not ranked_lib_songs:
+        user_songs = db.query(Song).filter(Song.user_id == current_user.id).all()
+        ranked_lib_songs = pytorch_database_rag_search(
+            payload.prompt, user_songs, planner_plan=plan, taste_vector=taste_vec
+        )
 
-        # The LLM may return positional indices (1, 2, 3...) instead of actual DB IDs.
-        # Map positional indices to real IDs using the ranked order.
-        ranked_id_order = [s.id for _, s in ranked_lib_songs]
-        ordered_ids = []
-        for sid in ordered_ids_raw:
-            if sid in lib_song_map:
-                # It's already a valid DB ID
-                ordered_ids.append(sid)
-            elif isinstance(sid, int) and 1 <= sid <= len(ranked_id_order):
-                # It's a positional index - convert to DB ID
-                ordered_ids.append(ranked_id_order[sid - 1])
-            elif str(sid) in lib_song_map:
-                # It's a string DB ID
-                ordered_ids.append(int(sid))
+    curation = generate_ai_dj_synthesis(payload.prompt, ranked_lib_songs, planner_plan=plan)
 
-        for idx, sid in enumerate(ordered_ids):
-            if sid in lib_song_map:
-                item = PlaylistItem(playlist_id=new_playlist.id, song_id=sid, position=idx + 1)
-                db.add(item)
+    ranked_ids = [s.id for _, s in ranked_lib_songs][: settings.MAX_PLAYLIST_SONGS]
+    ordered_ids = resolve_ordered_ids(curation.get("ordered_library_ids"), ranked_ids)
+    enriched_discoveries = enrich_discovered_songs(clean_recommendations(curation.get("new_song_recommendations")))
 
-        db.commit()
-        db.refresh(new_playlist)
+    new_playlist = Playlist(
+        user_id=current_user.id,
+        name=clean_text(curation.get("playlist_title"), "AI Curated Playlist", 200),
+        description=clean_text(curation.get("ai_dj_note"), f"Vibe: {payload.prompt}", 2000),
+        source_prompt=payload.prompt,
+        is_auto=True,
+    )
+    db.add(new_playlist)
+    db.flush()
+    for idx, sid in enumerate(ordered_ids):
+        db.add(PlaylistItem(playlist_id=new_playlist.id, song_id=sid, position=idx + 1))
+    db.commit()
+    db.refresh(new_playlist)
 
-        response = PlaylistResponse.model_validate(new_playlist)
-        response.new_recommendations = [SuggestedSong(**d) for d in enriched_discoveries]
-        response.track_explanations = curation.get("track_explanations", {})
-        response.quality_score = curation.get("quality_score")
-        response.quality_notes = curation.get("quality_notes")
-        return response
-    except Exception:
-        traceback.print_exc()
-        raise
-
-
-# --- Spotify Playlist Import ---
-
-
-class SpotifyImportRequest(BaseModel):
-    spotify_url: str = Field(..., description="Spotify playlist URL")
-
-
-class SpotifyImportResponse(BaseModel):
-    playlist_id: int
-    playlist_name: str
-    total_tracks: int
-    imported_new: int
-    linked_existing: int
-    failed: int
-    failed_samples: list[str] = Field(default_factory=list)
+    response = PlaylistResponse.model_validate(new_playlist)
+    response.new_recommendations = [
+        SuggestedSong.model_validate({k: v for k, v in d.items() if k in SuggestedSong.model_fields})
+        for d in enriched_discoveries
+    ]
+    response.track_explanations = clean_explanations(curation.get("track_explanations"), ordered_ids)
+    response.quality_score = clean_quality_score(curation.get("quality_score"))
+    quality_notes = curation.get("quality_notes")
+    response.quality_notes = quality_notes if isinstance(quality_notes, str) else None
+    return response
 
 
 def parse_spotify_playlist_id(url: str) -> str:
@@ -209,6 +287,17 @@ def parse_spotify_playlist_id(url: str) -> str:
     raise ValueError("Invalid Spotify playlist URL. Expected format: https://open.spotify.com/playlist/{id}")
 
 
+_FEATURE_TAG = re.compile(r"\s*[(\[](?:feat\.?|ft\.?|with)\s[^)\]]*[)\]]", re.IGNORECASE)
+_VERSION_SUFFIX = re.compile(r"\s+-\s+[^-]*\b(?:remaster(?:ed)?|version|edit|mix|live)\b.*$", re.IGNORECASE)
+
+
+def _match_key(title: str, artists: str) -> tuple[str, str]:
+    """(title, primary artist) normalised for matching: case, spacing, feat. tags, remaster suffixes."""
+    clean_title = _VERSION_SUFFIX.sub("", _FEATURE_TAG.sub("", title or ""))
+    primary_artist = (artists or "").split(",")[0]
+    return " ".join(clean_title.lower().split()), " ".join(primary_artist.lower().split())
+
+
 def _upsert_song_from_spotify(db: Session, user_id: int, track_data: dict) -> Song:
     """Find or create a Song from Spotify track data."""
     spotify_id = track_data["spotify_id"]
@@ -216,8 +305,6 @@ def _upsert_song_from_spotify(db: Session, user_id: int, track_data: dict) -> So
     existing = db.query(Song).filter(Song.user_id == user_id, Song.spotify_id == spotify_id).first()
     if existing:
         return existing
-
-    from utils.spotify import extract_audio_features_from_preview
 
     preview_url = track_data.get("preview_url")
     tempo, energy, danceability, valence = extract_audio_features_from_preview(preview_url)
@@ -257,8 +344,6 @@ def _upsert_song_from_spotify(db: Session, user_id: int, track_data: dict) -> So
     )
     embedding_vec = get_text_embedding_tensor(profile_text)
 
-    import json as _json
-
     new_song = Song(
         user_id=user_id,
         title=track_data["title"],
@@ -275,16 +360,16 @@ def _upsert_song_from_spotify(db: Session, user_id: int, track_data: dict) -> So
         genre=genre,
         mood=mood,
         mood_confidence=mood_confidence,
-        embedding=_json.dumps(embedding_vec) if embedding_vec else None,
+        embedding=json.dumps(embedding_vec) if embedding_vec else None,
     )
     db.add(new_song)
     db.flush()
     return new_song
 
 
-@router.post("/import-spotify", response_model=SpotifyImportResponse)
+@router.post("/import-spotify", response_model=SpotifyPlaylistImportResponse)
 def import_spotify_playlist(
-    payload: SpotifyImportRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
+    payload: SpotifyPlaylistImportRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
     """Import a public Spotify playlist into MoodBeats.
     For each track:
@@ -308,15 +393,13 @@ def import_spotify_playlist(
     if not sp_playlist or not sp_playlist.tracks:
         raise HTTPException(status_code=404, detail="Playlist not found or is empty")
 
-    # Pre-build lookup for existing songs
     existing_songs = db.query(Song).filter(Song.user_id == current_user.id).all()
     existing_by_spotify_id = {}
     existing_by_title_artist = {}
     for s in existing_songs:
         if s.spotify_id:
             existing_by_spotify_id[s.spotify_id] = s
-        key = (s.title.strip().lower(), s.artist.strip().lower())
-        existing_by_title_artist[key] = s
+        existing_by_title_artist.setdefault(_match_key(s.title, s.artist or ""), s)
 
     playlist_song_ids = []
     imported_new = 0
@@ -345,37 +428,25 @@ def import_spotify_playlist(
         }
 
         try:
-            # Strategy 1: exact spotify_id match
             if spotify_track_id in existing_by_spotify_id:
                 playlist_song_ids.append(existing_by_spotify_id[spotify_track_id].id)
                 linked_existing += 1
                 continue
 
-            # Strategy 2: title + artist match
-            primary_artist = t.artists[0].name.strip().lower() if t.artists else ""
-            key_ta = (title.lower(), primary_artist)
-            if key_ta in existing_by_title_artist:
-                playlist_song_ids.append(existing_by_title_artist[key_ta].id)
+            # Same song under another ID (an iTunes import, a remaster): equal normalised title and
+            # primary artist. Substring matching used to link "Stay" to "Stay With Me", and a
+            # track without artists to any song whose title contained its own.
+            match = existing_by_title_artist.get(_match_key(title, artists_str))
+            if match is not None:
+                playlist_song_ids.append(match.id)
                 linked_existing += 1
                 continue
 
-            # Strategy 3: fuzzy match
-            found = False
-            for (db_title, db_artist), db_song in existing_by_title_artist.items():
-                if (title.lower() in db_title or db_title in title.lower()) and (
-                    primary_artist in db_artist or db_artist in primary_artist
-                ):
-                    playlist_song_ids.append(db_song.id)
-                    linked_existing += 1
-                    found = True
-                    break
-            if found:
-                continue
-
-            # No match — create new song
             new_song = _upsert_song_from_spotify(db, current_user.id, track_data)
             playlist_song_ids.append(new_song.id)
             imported_new += 1
+            existing_by_spotify_id[spotify_track_id] = new_song
+            existing_by_title_artist.setdefault(_match_key(title, artists_str), new_song)
 
         except Exception as e:
             failed += 1
@@ -384,15 +455,8 @@ def import_spotify_playlist(
 
     db.commit()
 
-    # Deduplicate preserving order
-    seen = set()
-    unique_ids = []
-    for sid in playlist_song_ids:
-        if sid not in seen:
-            seen.add(sid)
-            unique_ids.append(sid)
+    unique_ids = list(dict.fromkeys(playlist_song_ids))
 
-    # Create playlist
     new_playlist = Playlist(
         user_id=current_user.id,
         name=sp_playlist.name or "Imported Playlist",
@@ -405,12 +469,11 @@ def import_spotify_playlist(
     db.refresh(new_playlist)
 
     for idx, song_id in enumerate(unique_ids):
-        item = PlaylistItem(playlist_id=new_playlist.id, song_id=song_id, position=idx + 1)
-        db.add(item)
+        db.add(PlaylistItem(playlist_id=new_playlist.id, song_id=song_id, position=idx + 1))
     db.commit()
     db.refresh(new_playlist)
 
-    return SpotifyImportResponse(
+    return SpotifyPlaylistImportResponse(
         playlist_id=new_playlist.id,
         playlist_name=new_playlist.name,
         total_tracks=len(sp_playlist.tracks),

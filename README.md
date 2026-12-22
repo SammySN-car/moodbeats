@@ -96,6 +96,15 @@ pip install -r requirements.txt
 uvicorn main:app --reload --port 8000
 ```
 
+Settings are read from environment variables or `backend/.env`:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `SECRET_KEY` | random per start | JWT signing key. Set it, or every restart signs all users out |
+| `DATABASE_URL` | `sqlite:///./moodbeats.db` | SQLAlchemy database URL |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins allowed to call the API |
+| `AUTH_RATE_LIMIT` / `AUTH_RATE_WINDOW_SECONDS` | `10` / `60` | Login and registration attempts per client IP per window (429 beyond it) |
+
 ### Frontend
 
 ```bash
@@ -120,7 +129,8 @@ ollama pull llama3.2
 | POST | `/api/auth/register` | Create account |
 | POST | `/api/auth/login` | Get JWT token |
 | GET | `/api/auth/me` | Current user info |
-| GET | `/api/songs` | List user's songs (filter by mood) |
+| GET | `/api/health` | Readiness: database reachable (503 if not), FAISS index and knowledge base loaded |
+| GET | `/api/songs` | List user's songs (`mood`, `q`, `saved`, `sort`=newest/oldest/title/artist/most_played/energy/valence, `offset`, `limit`) |
 | GET | `/api/songs/search?q=` | Search tracks (iTunes) |
 | GET | `/api/songs/artist?name=` | Artist discography |
 | POST | /api/songs/import | Import from Spotify URL |
@@ -130,30 +140,44 @@ ollama pull llama3.2
 | GET | `/api/songs/youtube-id` | Find YouTube stream |
 | POST | `/api/playlists/generate` | AI mood playlist |
 | POST | `/api/playlists` | Create manual playlist |
-| GET | `/api/playlists` | List playlists |
+| GET | `/api/playlists` | List playlists (`offset`, `limit`, `is_auto`) |
 | GET | `/api/playlists/{id}` | Playlist detail with tracks |
+| PATCH | `/api/playlists/{id}` | Rename or change description |
+| POST | `/api/playlists/{id}/songs` | Append songs (`song_ids`), skipping ones already in it |
+| DELETE | `/api/playlists/{id}/songs/{song_id}` | Remove a song from the playlist |
+| PUT | `/api/playlists/{id}/order` | Reorder (`song_ids` listing every song once) |
 | DELETE | /api/playlists/{id} | Delete playlist |
 | POST | `/api/listening/event` | Record play/skip/save |
 | GET | /api/listening/history | Listening history |
-| POST | /api/listening/taste | Recompute taste vector |
+| GET | `/api/listening/taste` | Taste vector status |
+| POST | `/api/listening/taste/recompute` | Recompute taste vector now |
 | GET | `/api/analytics/mood-distribution` | Mood breakdown |
 | GET | `/api/analytics/stats` | Library stats |
+| GET | `/api/analytics/top-songs` | Top songs `by`=plays/skips/listen_time |
 
 ---
 
 ## Testing
 
 ```bash
-# Backend (38 tests)
+# Backend (99 tests; ML models, Ollama and all HTTP lookups are replaced in tests)
 cd backend
+pip install -r requirements-ci.txt   # test-only deps: CPU torch, no transformers/librosa/FAISS
+ruff check . && ruff format --check .
 python -m pytest tests/ -q
 
-# Frontend (20 tests)
+# Frontend (32 tests)
 cd frontend
 npm run test
+npm run build
 ```
 
-**Current status: 58/58 passing**
+GitHub Actions (`.github/workflows/ci.yml`) runs the same lint, tests and build on every push
+and pull request. It needs no secrets and never calls Ollama, Spotify, iTunes or YouTube.
+
+Listening events: a track counts as a **play** when it finishes or is listened to for 30 s
+(paused time excluded), otherwise as a **skip**; each track is reported once. The taste vector
+averages the embeddings of played (then saved) songs only. Emails are case-insensitive.
 
 ## Key Features
 

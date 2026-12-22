@@ -66,3 +66,6 @@ backend/data/
 backend/ml/*.faiss
 backend/ml/*.pt
 backend/ml/*.bin
+
+# Local server logs
+server_*.txt

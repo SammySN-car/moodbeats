@@ -6,7 +6,7 @@ import BottomPlayer from '../features/player/components/BottomPlayer.vue'
 
 const router = useRouter()
 const route = useRoute()
-const { playerState, togglePlay, toggleMode, skipTrack, prevInQueue, seek, toggleMute, closePlayer, nextInQueue, sendListeningEvent, setVolume } = usePlayer()
+const { playerState, togglePlay, toggleMode, skipTrack, prevInQueue, seek, toggleMute, closePlayer, trackEnded, setVolume } = usePlayer()
 
 const userName = computed(() => localStorage.getItem('userName') || 'Listener')
 const userInitials = computed(() => {
@@ -93,17 +93,7 @@ function initYtPlayer(videoId) {
     playerVars: { autoplay: 1, controls: 0, modestbranding: 1, rel: 0, origin: window.location.origin },
     events: {
       onStateChange(e) {
-        if (e.data === 0) {
-          if (playerState.currentTrack?.id) {
-            sendListeningEvent(playerState.currentTrack.id, 'play', 0)
-          }
-          playerState.isPlaying = false
-          playerState.currentTime = 0
-          playerState.progress = 0
-          if (playerState.queue.length > 0) {
-            nextInQueue()
-          }
-        }
+        if (e.data === window.YT.PlayerState.ENDED) trackEnded()
       }
     }
   })
@@ -116,6 +106,15 @@ watch(() => playerState.youtubeVideoId, async (newId) => {
     await nextTick()
     initYtPlayer(newId)
   }
+})
+
+// Play/pause in full mode only flips isPlaying; apply it to the YouTube player.
+watch(() => playerState.isPlaying, (playing) => {
+  if (playerState.mode !== 'full' || !ytPlayerInstance?.pauseVideo) return
+  try {
+    if (playing) ytPlayerInstance.playVideo()
+    else ytPlayerInstance.pauseVideo()
+  } catch {}
 })
 
 onUnmounted(() => {

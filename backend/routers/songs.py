@@ -1,4 +1,5 @@
 import json
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import or_
@@ -61,22 +62,19 @@ def import_spotify_song(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
-    # Prevent duplicate imports for the same user
+    # Importing a track the user already has returns the existing song.
     existing = db.query(Song).filter(Song.user_id == current_user.id, Song.spotify_id == track_id).first()
     if existing:
         return existing
 
-    # 1. Fetch metadata & 4 real audio features in memory (< 0.5s)
     try:
         track_info = fetch_spotify_track_info(payload.spotify_url)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Failed to fetch track: {e!s}") from e
 
-    # 2. Fetch lyrics & analyze sentiment
     lyrics_text = fetch_lyrics(track_info["artist"], track_info["title"])
     sentiment_score = analyze_sentiment(lyrics_text) if lyrics_text else 0.0
 
-    # 3. Classify Mood using audio metrics + sentiment
     audio_features = {
         "tempo": track_info["tempo"],
         "energy": track_info["energy"],
@@ -88,7 +86,6 @@ def import_spotify_song(
     }
     mood_label, mood_strength, _ = knowledge_service.classify_mood_from_features(audio_features)
 
-    # 4. Generate 384d Dense Embedding Vector
     profile_text = knowledge_service.build_song_profile(
         title=track_info["title"],
         artist=track_info["artist"],
@@ -102,7 +99,6 @@ def import_spotify_song(
     )
     embedding_vec = get_text_embedding_tensor(profile_text)
 
-    # 5. Persist to SQLite Database
     new_song = Song(
         user_id=current_user.id,
         spotify_id=track_info["spotify_id"],
@@ -137,7 +133,6 @@ def import_itunes_song(
     payload: iTunesImportRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
     """Import a song from iTunes by title + artist search."""
-    # Search iTunes
     results = search_itunes(payload.title + " " + payload.artist, limit=1)
     if not results:
         raise HTTPException(status_code=404, detail="Song not found on iTunes")
@@ -145,7 +140,6 @@ def import_itunes_song(
     track = results[0]
     itunes_id = str(track.get("trackId", ""))
 
-    # Check duplicate
     existing = db.query(Song).filter(Song.user_id == current_user.id, Song.spotify_id == itunes_id).first()
     if existing:
         return existing
@@ -168,7 +162,6 @@ def import_itunes_song(
         }
     )
 
-    # Generate embedding
     profile_text = knowledge_service.build_song_profile(
         title=title,
         artist=artist,
@@ -207,66 +200,73 @@ def import_itunes_song(
     return new_song
 
 
-def _library_query(db: Session, user_id: int, mood: str | None, q: str | None):
-    """The user's songs, optionally narrowed to one mood and to titles or artists matching q."""
+def _library_query(db: Session, user_id: int, mood: str | None, q: str | None, saved: bool | None = None):
+    """The user's songs, optionally narrowed to one mood, to titles or artists matching q, and by saved."""
     query = db.query(Song).filter(Song.user_id == user_id)
     if mood:
         query = query.filter(Song.mood == mood.lower())
     if q and q.strip():
-        pattern = f"%{q.strip()}%"
-        query = query.filter(or_(Song.title.ilike(pattern), Song.artist.ilike(pattern)))
+        # Escape LIKE wildcards: a search for "100%" or "my_song" must match those characters.
+        escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        query = query.filter(or_(Song.title.ilike(pattern, escape="\\"), Song.artist.ilike(pattern, escape="\\")))
+    if saved is not None:
+        query = query.filter(Song.saved == saved)
     return query
+
+
+_SONG_SORTS = {
+    "newest": (Song.created_at.desc(), Song.id.desc()),
+    "oldest": (Song.created_at.asc(), Song.id.asc()),
+    "title": (Song.title.asc(), Song.id.asc()),
+    "artist": (Song.artist.asc(), Song.title.asc(), Song.id.asc()),
+    "most_played": (Song.play_count.desc(), Song.id.desc()),
+    "energy": (Song.energy.desc(), Song.id.desc()),
+    "valence": (Song.valence.desc(), Song.id.desc()),
+}
 
 
 @router.get("", response_model=list[SongResponse])
 def list_songs(
     mood: str | None = None,
     q: str | None = Query(default=None, max_length=200),
+    sort: Literal["newest", "oldest", "title", "artist", "most_played", "energy", "valence"] = "newest",
+    saved: bool | None = Query(default=None, description="Only saved (true) or only unsaved (false) songs"),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=200),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = _library_query(db, current_user.id, mood, q)
-    return query.order_by(Song.created_at.desc()).offset(offset).limit(limit).all()
+    query = _library_query(db, current_user.id, mood, q, saved)
+    return query.order_by(*_SONG_SORTS[sort]).offset(offset).limit(limit).all()
 
 
 @router.get("/count")
 def count_songs(
     mood: str | None = None,
     q: str | None = Query(default=None, max_length=200),
+    saved: bool | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    return {"count": _library_query(db, current_user.id, mood, q).count()}
+    return {"count": _library_query(db, current_user.id, mood, q, saved).count()}
+
+
+def _first_itunes_field(title: str, artist: str, field: str) -> str | None:
+    results = search_itunes(f"{title} {artist}", entity="song", limit=1)
+    return (results[0].get(field) or None) if results else None
 
 
 @router.get("/album-art")
-def get_album_art(
-    title: str,
-    artist: str,
-    current_user: User = Depends(get_current_user),
-):
+def get_album_art(title: str, artist: str, current_user: User = Depends(get_current_user)):
     """Fetch album art from iTunes on-demand."""
-    query = f"{title} {artist}"
-    results = search_itunes(query, entity="song", limit=1)
-    if results and results[0].get("artworkUrl100"):
-        return {"album_art_url": results[0]["artworkUrl100"]}
-    return {"album_art_url": None}
+    return {"album_art_url": _first_itunes_field(title, artist, "artworkUrl100")}
 
 
 @router.get("/preview-url")
-def get_preview_url(
-    title: str,
-    artist: str,
-    current_user: User = Depends(get_current_user),
-):
+def get_preview_url(title: str, artist: str, current_user: User = Depends(get_current_user)):
     """Fetch 30s preview URL from iTunes on-demand."""
-    query = f"{title} {artist}"
-    results = search_itunes(query, entity="song", limit=1)
-    if results and results[0].get("previewUrl"):
-        return {"preview_url": results[0]["previewUrl"]}
-    return {"preview_url": None}
+    return {"preview_url": _first_itunes_field(title, artist, "previewUrl")}
 
 
 @router.get("/{song_id}", response_model=SongResponse)

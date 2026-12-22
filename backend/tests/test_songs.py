@@ -122,3 +122,60 @@ def test_library_search_matches_title_or_artist_and_count_agrees(test_client, te
     count = test_client.get("/api/songs/count?q=midnight", headers=auth_headers).json()["count"]
     assert count == 2
     assert test_client.get("/api/songs/count", headers=auth_headers).json()["count"] == 3
+
+
+def test_list_songs_sort_options(test_client, test_user, auth_headers, test_db):
+    from tests.conftest import TestSessionLocal
+
+    db = TestSessionLocal()
+    for title, artist, energy, plays in [("b", "Zed", 0.2, 5), ("a", "Amy", 0.9, 1), ("c", "Max", 0.5, 9)]:
+        song = create_test_song(db, test_user.id, title=title, artist=artist)
+        song.energy, song.play_count = energy, plays
+    db.commit()
+    db.close()
+
+    def titles(sort):
+        response = test_client.get("/api/songs", headers=auth_headers, params={"sort": sort})
+        assert response.status_code == 200
+        return [s["title"] for s in response.json()]
+
+    assert titles("newest") == ["c", "a", "b"]
+    assert titles("oldest") == ["b", "a", "c"]
+    assert titles("title") == ["a", "b", "c"]
+    assert titles("artist") == ["a", "c", "b"]
+    assert titles("most_played") == ["c", "b", "a"]
+    assert titles("energy") == ["a", "c", "b"]
+    assert test_client.get("/api/songs", headers=auth_headers, params={"sort": "random"}).status_code == 422
+
+
+def test_list_and_count_songs_filter_by_saved(test_client, test_user, auth_headers, test_db):
+    from tests.conftest import TestSessionLocal
+
+    db = TestSessionLocal()
+    kept = create_test_song(db, test_user.id, title="Kept")
+    create_test_song(db, test_user.id, title="Other")
+    kept.saved = True
+    db.commit()
+    db.close()
+
+    saved = test_client.get("/api/songs", headers=auth_headers, params={"saved": "true"}).json()
+    assert [s["title"] for s in saved] == ["Kept"]
+    count = test_client.get("/api/songs/count", headers=auth_headers, params={"saved": "false"}).json()
+    assert count == {"count": 1}
+
+
+def test_library_search_treats_like_wildcards_literally(test_client, test_user, auth_headers, test_db):
+    from tests.conftest import TestSessionLocal
+
+    db = TestSessionLocal()
+    for title in ("100% Pure", "My_Song", "Mysong", "Plain"):
+        create_test_song(db, test_user.id, title=title)
+    db.close()
+
+    def titles(q):
+        response = test_client.get("/api/songs", headers=auth_headers, params={"q": q})
+        return sorted(song["title"] for song in response.json())
+
+    assert titles("%") == ["100% Pure"]
+    assert titles("y_s") == ["My_Song"]
+    assert test_client.get("/api/songs/count", headers=auth_headers, params={"q": "%"}).json() == {"count": 1}
