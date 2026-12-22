@@ -149,3 +149,34 @@ def test_playlist_edits_are_scoped_to_the_owner(test_client, test_user, auth_hea
 
     response = test_client.patch(f"/api/playlists/{playlist['id']}", headers=other_headers, json={"name": "mine"})
     assert response.status_code == 404
+
+
+def test_list_playlists_query_count_does_not_grow_with_tracks(test_client, test_user, auth_headers):
+    from sqlalchemy import event
+
+    from tests.conftest import engine
+
+    def count_queries():
+        statements = []
+
+        def record(conn, cursor, statement, *args):
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            response = test_client.get("/api/playlists", headers=auth_headers)
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        assert response.status_code == 200
+        return len(statements), response.json()
+
+    ids = _songs(test_user.id, "One", "Two", "Three")
+    _make_playlist(test_client, auth_headers, ids[:1], name="small")
+    small_count, _ = count_queries()
+
+    for i in range(4):
+        _make_playlist(test_client, auth_headers, ids, name=f"big {i}")
+    big_count, playlists = count_queries()
+
+    assert len(playlists) == 5
+    assert big_count == small_count  # one query for playlists, one for items, one for songs

@@ -3,7 +3,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from config import settings
 from database import get_db
@@ -51,19 +51,34 @@ def list_playlists(
     db: Session = Depends(get_db),
 ):
     """List the user's playlists, newest first."""
-    query = db.query(Playlist).filter(Playlist.user_id == current_user.id)
+    # Items and their songs are loaded in two batched queries; lazy loading issued one query per
+    # playlist plus one per track (about 250 queries for a page of 20 twelve-track playlists).
+    query = (
+        db.query(Playlist)
+        .options(selectinload(Playlist.items).selectinload(PlaylistItem.song))
+        .filter(Playlist.user_id == current_user.id)
+    )
     if is_auto is not None:
         query = query.filter(Playlist.is_auto == is_auto)
     playlists = query.order_by(Playlist.created_at.desc(), Playlist.id.desc()).offset(offset).limit(limit).all()
     result = []
     for pl in playlists:
-        pl.items = [item for item in pl.items if item.song is not None]
         try:
-            result.append(PlaylistResponse.model_validate(pl))
+            result.append(_playlist_response(pl))
         except ValueError:
             # One malformed legacy row must not hide the user's other playlists.
             continue
     return result
+
+
+def _playlist_response(pl: Playlist) -> PlaylistResponse:
+    """The playlist without items whose song no longer exists.
+
+    Filtered on the response, not on pl.items: assigning to the relationship marks the dropped
+    items as orphans, which the delete-orphan cascade would delete on the session's next commit."""
+    response = PlaylistResponse.model_validate(pl)
+    response.items = [item for item in response.items if item.song is not None]
+    return response
 
 
 def _get_own_playlist(db: Session, playlist_id: int, user_id: int) -> Playlist:
@@ -85,9 +100,7 @@ def _check_own_songs(db: Session, song_ids: list[int], user_id: int) -> None:
 @router.get("/{playlist_id}", response_model=PlaylistResponse)
 def get_playlist(playlist_id: int, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Get a single playlist with all its tracks."""
-    pl = _get_own_playlist(db, playlist_id, current_user.id)
-    pl.items = [item for item in pl.items if item.song is not None]
-    return PlaylistResponse.model_validate(pl)
+    return _playlist_response(_get_own_playlist(db, playlist_id, current_user.id))
 
 
 @router.patch("/{playlist_id}", response_model=PlaylistResponse)
