@@ -20,13 +20,12 @@ const playerState = reactive({
 
 audio.volume = playerState.volume
 
-// --- Feedback Loop: track play start time for skip detection ---
+// When the current track started playing, for the listened duration sent with play/skip events.
 let playStartedAt = null
 let lastEventSongId = null
 
 /**
- * Send a listening event to the backend.
- * Fires and forgets -- we don't block the UI on analytics.
+ * Send a listening event to the backend. Failures are only logged: analytics never block playback.
  */
 async function sendListeningEvent(songId, eventType, durationListened = 0) {
   if (!songId) return
@@ -41,13 +40,20 @@ async function sendListeningEvent(songId, eventType, durationListened = 0) {
   }
 }
 
-/**
- * Determine if the user listened long enough to count as a "play".
- * If they skip before 30% of the track, it's a skip.
- */
+/** Seconds since the current track started playing. */
 function getEffectiveDuration() {
   if (!playStartedAt) return 0
   return (Date.now() - playStartedAt) / 1000
+}
+
+/** Report the current track as skipped if it played for over a second without a completed play. */
+function reportSkipIfUnfinished() {
+  if (playerState.currentTrack?.id && lastEventSongId !== playerState.currentTrack.id) {
+    const duration = getEffectiveDuration()
+    if (duration > 1) {
+      sendListeningEvent(playerState.currentTrack.id, 'skip', duration)
+    }
+  }
 }
 
 audio.addEventListener('timeupdate', () => {
@@ -58,7 +64,6 @@ audio.addEventListener('timeupdate', () => {
 
 audio.addEventListener('play', () => {
   playerState.isPlaying = true
-  // Record when play started for skip detection
   if (!playStartedAt) {
     playStartedAt = Date.now()
   }
@@ -69,11 +74,10 @@ audio.addEventListener('pause', () => {
 })
 
 export function usePlayer() {
-  // Auto-play next track when current ends (only register once)
+  // usePlayer() runs in many components; the shared audio element needs one 'ended' handler.
   if (!audio._autoPlayRegistered) {
     audio._autoPlayRegistered = true
     audio.addEventListener('ended', () => {
-      // Send play event for the completed track
       if (playerState.currentTrack?.id && lastEventSongId !== playerState.currentTrack.id) {
         const duration = getEffectiveDuration()
         sendListeningEvent(playerState.currentTrack.id, 'play', duration)
@@ -84,7 +88,6 @@ export function usePlayer() {
       playerState.currentTime = 0
       playerState.progress = 0
 
-      // Advance to next in queue
       if (playerState.queue.length > 0) {
         nextInQueue()
       }
@@ -94,7 +97,6 @@ export function usePlayer() {
   async function playTrack(track, mode = 'preview') {
     if (!track) return
 
-    // If clicking same track with same mode, toggle play/pause
     if (
       playerState.currentTrack?.title === track.title &&
       playerState.currentTrack?.artist === track.artist &&
@@ -104,22 +106,11 @@ export function usePlayer() {
       return
     }
 
-    // --- Send skip event for the previous track if it was playing ---
-    if (playerState.currentTrack?.id && lastEventSongId !== playerState.currentTrack.id) {
-      const duration = getEffectiveDuration()
-      if (duration > 1) {
-        sendListeningEvent(playerState.currentTrack.id, 'skip', duration)
-      }
-    }
-
-    // Reset tracking for the new track
+    reportSkipIfUnfinished()
     lastEventSongId = null
     playStartedAt = null
 
-
-
     playerState.currentTrack = track
-    // Update queue index if track is in queue (only if track has a real id)
     if (track.id) {
       const qIdx = playerState.queue.findIndex(t => t.id === track.id)
       if (qIdx !== -1) playerState.queueIndex = qIdx
@@ -128,11 +119,8 @@ export function usePlayer() {
     playerState.currentTime = 0
     playerState.progress = 0
 
-
     if (mode === 'preview') {
       let previewUrl = track.preview_url
-      
-      // Fetch from iTunes on-demand if preview_url is missing
       if (!previewUrl) {
         try {
           const res = await client.get('/songs/preview-url', {
@@ -143,7 +131,7 @@ export function usePlayer() {
           console.warn('Could not fetch preview URL:', e)
         }
       }
-      
+
       if (previewUrl) {
         audio.src = previewUrl
         audio.play().catch(e => console.warn('Preview playback error:', e))
@@ -152,7 +140,7 @@ export function usePlayer() {
         sendListeningEvent(track.id, 'play', 0)
         lastEventSongId = track.id
       } else {
-        // Fallback to full YouTube mode if no preview available
+        // No 30s preview exists for this track: stream the full song instead.
         await playFullTrack(track)
       }
     } else {
@@ -168,7 +156,6 @@ export function usePlayer() {
     playerState.isLoadingYoutube = true
     audio.pause()
 
-    // Send play event for full mode too
     playStartedAt = Date.now()
     sendListeningEvent(track.id, 'play', 0)
     lastEventSongId = track.id
@@ -178,10 +165,7 @@ export function usePlayer() {
         params: { title: track.title, artist: track.artist || '' }
       })
       if (res.data?.video_id) {
-
         playerState.youtubeVideoId = res.data.video_id
-      } else {
-
       }
     } catch (err) {
       console.warn('Could not fetch YouTube ID:', err)
@@ -190,9 +174,6 @@ export function usePlayer() {
     }
   }
 
-  /**
-   * Skip to the next track -- sends a skip event with duration listened.
-   */
   function skipTrack() {
     if (!playerState.currentTrack) return
     const duration = getEffectiveDuration()
@@ -220,10 +201,8 @@ export function usePlayer() {
     if (playerState.mode === 'preview') {
       if (playerState.isPlaying) {
         audio.pause()
-      } else {
-        if (audio.src) {
-          audio.play().catch(e => console.warn('Play error:', e))
-        }
+      } else if (audio.src) {
+        audio.play().catch(e => console.warn('Play error:', e))
       }
     } else {
       playerState.isPlaying = !playerState.isPlaying
@@ -249,13 +228,7 @@ export function usePlayer() {
   }
 
   function closePlayer() {
-    // Send skip event if track was playing
-    if (playerState.currentTrack?.id && lastEventSongId !== playerState.currentTrack.id) {
-      const duration = getEffectiveDuration()
-      if (duration > 1) {
-        sendListeningEvent(playerState.currentTrack.id, 'skip', duration)
-      }
-    }
+    reportSkipIfUnfinished()
     lastEventSongId = null
     playStartedAt = null
     audio.pause()
@@ -265,7 +238,6 @@ export function usePlayer() {
   }
 
   function setQueue(tracks, startIndex = 0) {
-
     playerState.queue = tracks
     playerState.queueIndex = startIndex
   }
@@ -297,9 +269,6 @@ export function usePlayer() {
     }
   }
 
-  /**
-   * Save/unsave the current track.
-   */
   async function toggleSave(track) {
     if (!track?.id) return
     try {
