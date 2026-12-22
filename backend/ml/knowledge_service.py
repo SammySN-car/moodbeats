@@ -12,7 +12,6 @@ import os
 
 import numpy as np
 
-# Path to knowledge base
 KB_PATH = os.path.join(os.path.dirname(__file__), "music_knowledge_base.json")
 
 
@@ -290,5 +289,4 @@ class KnowledgeService:
         }
 
 
-# Global instance
 knowledge_service = KnowledgeService()

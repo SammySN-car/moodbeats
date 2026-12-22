@@ -1,7 +1,7 @@
 import json
+import logging
 
 import numpy as np
-import requests
 import torch
 import torch.nn.functional as F
 from rank_bm25 import BM25Okapi
@@ -14,10 +14,10 @@ from ml.embedding_service import (
 )
 from ml.faiss_service import faiss_service
 from ml.knowledge_service import knowledge_service
+from ml.ollama_client import generate_json
 from ml.query_planner import decompose_query, normalize_mood
 
-# typing imports removed - using built-in generics
-
+logger = logging.getLogger(__name__)
 device = get_device()
 
 
@@ -148,20 +148,17 @@ def hybrid_faiss_rag_search(
         top_k = settings.TOP_K
 
     if not faiss_service.is_loaded:
-        print("[RAG] FAISS not loaded, falling back to database search")
         return []
 
     plan = planner_plan or decompose_query(user_prompt)
     hyde = plan.get("hyde_description")
     query_text = f"{user_prompt}. {hyde.strip()}" if hyde and hyde.strip() else user_prompt
-    # 1. Compute query vector
     query_tensor = get_batch_embeddings_tensor([query_text])
     if taste_vector is not None:
         taste_tensor = torch.tensor([taste_vector], dtype=torch.float32, device=device)
         query_tensor = (1 - settings.TASTE_WEIGHT) * query_tensor + settings.TASTE_WEIGHT * taste_tensor
     query_np = query_tensor.cpu().numpy().astype("float32")
 
-    # 2. Fast FAISS candidate retrieval
     num_candidates = min(top_k * 3, 60)
     faiss_matches = faiss_service.search(query_np, top_k=num_candidates)
     if not faiss_matches:
@@ -170,8 +167,7 @@ def hybrid_faiss_rag_search(
     candidate_ids = [cid for cid, _ in faiss_matches]
     faiss_score_map = dict(faiss_matches)
 
-    # 3. Fetch matching songs from DB with mood filter
-    planner_mood = plan.get("mood") if plan else None
+    planner_mood = plan.get("mood")
     query = db_session.query(Song).filter(Song.id.in_(candidate_ids))
     if user_id is not None:
         query = query.filter(Song.user_id == user_id)
@@ -189,7 +185,6 @@ def hybrid_faiss_rag_search(
     if not candidate_songs:
         return []
 
-    # 4. Cross-Encoder rerank
     candidate_docs = [
         knowledge_service.build_song_profile(
             title=s.title,
@@ -210,7 +205,6 @@ def hybrid_faiss_rag_search(
     ]
     cross_logits = neural_cross_rerank(user_prompt, candidate_docs)
 
-    # 5. Fuse scores with logit clipping [-15, 15] and 65/35 weight
     ranked_candidates = []
     for i, song in enumerate(candidate_songs):
         logit = float(cross_logits[i])
@@ -222,6 +216,20 @@ def hybrid_faiss_rag_search(
 
     ranked_candidates.sort(key=lambda x: x[0], reverse=True)
     return ranked_candidates[:top_k]
+
+
+def _library_song_profile(s) -> str:
+    return knowledge_service.build_song_profile(
+        title=s.title,
+        artist=s.artist,
+        genre=getattr(s, "genre", "") or "",
+        mood=s.mood or "chill",
+        tempo=s.tempo or 120.0,
+        energy=s.energy or 0.5,
+        danceability=s.danceability or 0.5,
+        valence=s.valence or 0.5,
+        lyrics_sentiment=getattr(s, "lyrics_sentiment", 0.0) or 0.0,
+    )
 
 
 def pytorch_database_rag_search(
@@ -238,45 +246,27 @@ def pytorch_database_rag_search(
     if not library_songs:
         return []
 
-    # Build planner context if available
     plan = decompose_query(user_prompt) if planner_plan is None else planner_plan
 
-    # Use HyDE description if available, otherwise fall back to raw query
     embedding_query = plan["hyde_description"] if plan["hyde_description"] else user_prompt
     # Pre-filter by metadata before expensive vector search
     filter_indices = _metadata_filter(
         library_songs, mood=plan.get("mood"), tempo_range=plan.get("tempo_range"), energy_range=plan.get("energy_range")
     )
 
-    if len(filter_indices) == 0:
-        print("[RAG] Metadata filter removed all songs - falling back to unfiltered")
-        filtered_songs = library_songs
-        filter_indices = list(range(len(library_songs)))
-    else:
-        filtered_songs = [library_songs[i] for i in filter_indices]
+    # A filter that removes every song is ignored rather than returning nothing.
+    filtered_songs = [library_songs[i] for i in filter_indices] if filter_indices else library_songs
 
     lib_docs = []
     for s in filtered_songs:
         if getattr(s, "embedding", None):
             doc = f"Track: '{s.title}' by {s.artist}. Mood: {s.mood}. Tempo: {s.tempo} BPM. Energy: {s.energy}."
         else:
-            doc = knowledge_service.build_song_profile(
-                title=s.title,
-                artist=s.artist,
-                genre=getattr(s, "genre", "") or "",
-                mood=s.mood or "chill",
-                tempo=s.tempo or 120.0,
-                energy=s.energy or 0.5,
-                danceability=s.danceability or 0.5,
-                valence=s.valence or 0.5,
-                lyrics_sentiment=getattr(s, "lyrics_sentiment", 0.0) or 0.0,
-            )
+            doc = _library_song_profile(s)
         lib_docs.append(doc)
 
-    # Dense retrieval: bi-encoder cosine similarity
     prompt_tensor = get_batch_embeddings_tensor([embedding_query])
 
-    # Blend taste vector if available: final = (1 - weight) * query + weight * taste
     if taste_vector is not None:
         taste_tensor = torch.tensor([taste_vector], dtype=torch.float32, device=device)
         weight = settings.TASTE_WEIGHT
@@ -306,7 +296,6 @@ def pytorch_database_rag_search(
     else:
         sparse_scores = torch.zeros(len(filtered_songs), device=device)
 
-    # Reciprocal rank fusion
     rrf_scores = reciprocal_rank_fusion(dense_scores, sparse_scores)
 
     # Cross-encoder reranking on top 2x candidates to allow MMR selection
@@ -322,7 +311,6 @@ def pytorch_database_rag_search(
 
     rrf_of_top = rrf_scores[rrf_top_indices]
 
-    # Normalize RRF scores to 0-1
     rrf_min = rrf_of_top.min()
     rrf_max = rrf_of_top.max()
     if rrf_max > rrf_min:
@@ -336,22 +324,8 @@ def pytorch_database_rag_search(
     candidates = [(combined[j].item(), filtered_songs[rrf_top_indices[j]]) for j in range(len(rrf_top_indices))]
     candidates.sort(key=lambda x: x[0], reverse=True)
 
-    # MMR diversity reranking
     candidate_songs = [s for _, s in candidates]
-    candidate_docs = [
-        knowledge_service.build_song_profile(
-            title=s.title,
-            artist=s.artist,
-            genre=getattr(s, "genre", "") or "",
-            mood=s.mood or "chill",
-            tempo=s.tempo or 120.0,
-            energy=s.energy or 0.5,
-            danceability=s.danceability or 0.5,
-            valence=s.valence or 0.5,
-            lyrics_sentiment=getattr(s, "lyrics_sentiment", 0.0) or 0.0,
-        )
-        for s in candidate_songs
-    ]
+    candidate_docs = [_library_song_profile(s) for s in candidate_songs]
     candidate_embeddings = get_batch_embeddings_tensor(candidate_docs)
 
     diversified = mmr_rerank(candidates, candidate_embeddings, prompt_tensor)
@@ -409,19 +383,8 @@ Respond in JSON:
   "quality_score": 5,
   "quality_notes": "No library matches - these are external suggestions"
 }}"""
-            resp = requests.post(
-                f"{settings.OLLAMA_BASE_URL}/api/generate",
-                json={
-                    "model": settings.OLLAMA_MODEL,
-                    "prompt": fallback_prompt,
-                    "format": "json",
-                    "stream": False,
-                    "options": {"num_predict": 1000, "temperature": 0.4},
-                },
-                timeout=settings.OLLAMA_TIMEOUT_SECONDS,
-            )
-            if resp.status_code == 200:
-                raw = resp.json().get("response", "{}")
+            raw = generate_json(fallback_prompt, {"num_predict": 1000, "temperature": 0.4})
+            if raw is not None:
                 curation = _repair_json(raw)
                 return {
                     "playlist_title": curation.get("playlist_title", "Playlist: " + user_prompt),
@@ -432,8 +395,8 @@ Respond in JSON:
                     "quality_score": curation.get("quality_score", 5),
                     "quality_notes": curation.get("quality_notes", ""),
                 }
-        except Exception as e:
-            print(f"[AI DJ] Fallback Ollama call failed: {e}")
+        except Exception:
+            logger.warning("Ollama zero-shot suggestion call failed", exc_info=True)
 
         return {
             "playlist_title": f"Playlist: {user_prompt}",
@@ -488,20 +451,8 @@ Respond in JSON:
 }}"""
 
     try:
-        resp = requests.post(
-            f"{settings.OLLAMA_BASE_URL}/api/generate",
-            json={
-                "model": settings.OLLAMA_MODEL,
-                "prompt": dj_prompt,
-                "format": "json",
-                "stream": False,
-                "options": {"num_predict": 1500, "temperature": 0.4},
-            },
-            timeout=settings.OLLAMA_TIMEOUT_SECONDS,
-        )
-
-        if resp.status_code == 200:
-            raw_response = resp.json().get("response", "{}")
+        raw_response = generate_json(dj_prompt, {"num_predict": 1500, "temperature": 0.4})
+        if raw_response is not None:
             curation = _repair_json(raw_response)
 
             result = {
@@ -514,16 +465,14 @@ Respond in JSON:
                 "quality_notes": curation.get("quality_notes"),
             }
 
-            # Ensure types: ordered_library_ids must be ints, track_explanations keys must be strings
             result["ordered_library_ids"] = [int(x) for x in result["ordered_library_ids"] if x]
             result["track_explanations"] = {str(k): v for k, v in result["track_explanations"].items()}
 
             return result
 
-    except Exception as e:
-        print(f"[AI DJ] Ollama synthesis failed: {e}")
+    except Exception:
+        logger.warning("Ollama playlist curation failed, using the raw ranking", exc_info=True)
 
-    # Fallback: return ranked songs without AI curation
     return {
         "playlist_title": f"Playlist: {user_prompt}",
         "ai_dj_note": f"Auto-generated from your library based on: {user_prompt}",
