@@ -206,8 +206,10 @@ def _library_query(db: Session, user_id: int, mood: str | None, q: str | None, s
     if mood:
         query = query.filter(Song.mood == mood.lower())
     if q and q.strip():
-        pattern = f"%{q.strip()}%"
-        query = query.filter(or_(Song.title.ilike(pattern), Song.artist.ilike(pattern)))
+        # Escape LIKE wildcards: a search for "100%" or "my_song" must match those characters.
+        escaped = q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        query = query.filter(or_(Song.title.ilike(pattern, escape="\\"), Song.artist.ilike(pattern, escape="\\")))
     if saved is not None:
         query = query.filter(Song.saved == saved)
     return query

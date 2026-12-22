@@ -162,3 +162,20 @@ def test_list_and_count_songs_filter_by_saved(test_client, test_user, auth_heade
     assert [s["title"] for s in saved] == ["Kept"]
     count = test_client.get("/api/songs/count", headers=auth_headers, params={"saved": "false"}).json()
     assert count == {"count": 1}
+
+
+def test_library_search_treats_like_wildcards_literally(test_client, test_user, auth_headers, test_db):
+    from tests.conftest import TestSessionLocal
+
+    db = TestSessionLocal()
+    for title in ("100% Pure", "My_Song", "Mysong", "Plain"):
+        create_test_song(db, test_user.id, title=title)
+    db.close()
+
+    def titles(q):
+        response = test_client.get("/api/songs", headers=auth_headers, params={"q": q})
+        return sorted(song["title"] for song in response.json())
+
+    assert titles("%") == ["100% Pure"]
+    assert titles("y_s") == ["My_Song"]
+    assert test_client.get("/api/songs/count", headers=auth_headers, params={"q": "%"}).json() == {"count": 1}
