@@ -55,6 +55,14 @@ def override_get_db():
         db.close()
 
 
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    from utils.rate_limit import auth_limiter
+
+    auth_limiter.reset()
+    yield
+
+
 @pytest.fixture(scope="function")
 def test_db():
     Base.metadata.create_all(bind=engine)

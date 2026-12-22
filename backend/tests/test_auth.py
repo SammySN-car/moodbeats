@@ -45,3 +45,36 @@ def test_get_me(test_client, test_user, auth_headers):
 def test_get_me_no_token(test_client):
     response = test_client.get("/api/auth/me")
     assert response.status_code in (401, 403)
+
+
+def test_login_is_rate_limited_per_client(test_client, test_user):
+    from config import settings
+
+    bad = {"email": "test@example.com", "password": "wrongpassword"}
+    for _ in range(settings.AUTH_RATE_LIMIT):
+        assert test_client.post("/api/auth/login", json=bad).status_code == 401
+
+    blocked = test_client.post("/api/auth/login", json=bad)
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After"]) >= 1
+
+    # Other routes are unaffected by the login budget.
+    ok = test_client.post(
+        "/api/auth/register", json={"name": "Other", "email": "other@example.com", "password": "password123"}
+    )
+    assert ok.status_code == 201
+
+
+def test_sliding_window_limiter_frees_slots_after_the_window():
+    from utils.rate_limit import SlidingWindowLimiter
+
+    limiter = SlidingWindowLimiter(max_requests=2, window_seconds=0.05)
+    assert limiter.hit("ip") is None
+    assert limiter.hit("ip") is None
+    assert limiter.hit("ip") is not None
+    assert limiter.hit("other-ip") is None
+
+    import time
+
+    time.sleep(0.06)
+    assert limiter.hit("ip") is None
