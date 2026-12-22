@@ -30,6 +30,13 @@ from schemas import (
     SuggestedSong,
 )
 from utils.auth import get_current_user
+from utils.curation import (
+    clean_explanations,
+    clean_quality_score,
+    clean_recommendations,
+    clean_text,
+    resolve_ordered_ids,
+)
 from utils.spotify import extract_audio_features_from_preview
 
 router = APIRouter(prefix="/api/playlists", tags=["Playlists"])
@@ -199,8 +206,6 @@ def delete_playlist(playlist_id: int, current_user: User = Depends(get_current_u
 def generate_mood_playlist(
     payload: MoodPromptRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ):
-    user_songs = db.query(Song).filter(Song.user_id == current_user.id).all()
-
     plan = decompose_query(payload.prompt) if settings.PLANNER_ENABLED else None
 
     taste_vec = None
@@ -216,51 +221,43 @@ def generate_mood_playlist(
             payload.prompt, db, user_id=current_user.id, planner_plan=plan, taste_vector=taste_vec
         )
 
-    # The FAISS index may be missing or hold none of this user's songs.
+    # The FAISS index may be missing or hold none of this user's songs. The library is loaded only
+    # here: for a large library (the demo account has ~90K songs) it is the slowest step.
     if not ranked_lib_songs:
+        user_songs = db.query(Song).filter(Song.user_id == current_user.id).all()
         ranked_lib_songs = pytorch_database_rag_search(
             payload.prompt, user_songs, planner_plan=plan, taste_vector=taste_vec
         )
 
     curation = generate_ai_dj_synthesis(payload.prompt, ranked_lib_songs, planner_plan=plan)
 
-    enriched_discoveries = enrich_discovered_songs(curation.get("new_song_recommendations", []))
+    ranked_ids = [s.id for _, s in ranked_lib_songs][: settings.MAX_PLAYLIST_SONGS]
+    ordered_ids = resolve_ordered_ids(curation.get("ordered_library_ids"), ranked_ids)
+    enriched_discoveries = enrich_discovered_songs(clean_recommendations(curation.get("new_song_recommendations")))
 
     new_playlist = Playlist(
         user_id=current_user.id,
-        name=curation.get("playlist_title", "AI Curated Playlist"),
-        description=curation.get("ai_dj_note", f"Vibe: {payload.prompt}"),
+        name=clean_text(curation.get("playlist_title"), "AI Curated Playlist", 200),
+        description=clean_text(curation.get("ai_dj_note"), f"Vibe: {payload.prompt}", 2000),
         source_prompt=payload.prompt,
         is_auto=True,
     )
     db.add(new_playlist)
-    db.commit()
-    db.refresh(new_playlist)
-
-    lib_song_map = {s.id: s for _, s in ranked_lib_songs}
-    ordered_ids_raw = curation.get("ordered_library_ids", [s.id for _, s in ranked_lib_songs])
-
-    # The LLM may return positional indices (1, 2, 3...) instead of actual DB IDs.
-    # Map positional indices to real IDs using the ranked order.
-    ranked_id_order = [s.id for _, s in ranked_lib_songs]
-    ordered_ids = []
-    for sid in ordered_ids_raw:
-        if sid in lib_song_map:
-            ordered_ids.append(sid)
-        elif isinstance(sid, int) and 1 <= sid <= len(ranked_id_order):
-            ordered_ids.append(ranked_id_order[sid - 1])
-
+    db.flush()
     for idx, sid in enumerate(ordered_ids):
         db.add(PlaylistItem(playlist_id=new_playlist.id, song_id=sid, position=idx + 1))
-
     db.commit()
     db.refresh(new_playlist)
 
     response = PlaylistResponse.model_validate(new_playlist)
-    response.new_recommendations = [SuggestedSong(**d) for d in enriched_discoveries]
-    response.track_explanations = curation.get("track_explanations", {})
-    response.quality_score = curation.get("quality_score")
-    response.quality_notes = curation.get("quality_notes")
+    response.new_recommendations = [
+        SuggestedSong.model_validate({k: v for k, v in d.items() if k in SuggestedSong.model_fields})
+        for d in enriched_discoveries
+    ]
+    response.track_explanations = clean_explanations(curation.get("track_explanations"), ordered_ids)
+    response.quality_score = clean_quality_score(curation.get("quality_score"))
+    quality_notes = curation.get("quality_notes")
+    response.quality_notes = quality_notes if isinstance(quality_notes, str) else None
     return response
 
 

@@ -16,6 +16,7 @@ from ml.faiss_service import faiss_service
 from ml.knowledge_service import knowledge_service
 from ml.ollama_client import generate_json
 from ml.query_planner import decompose_query, normalize_mood
+from utils.curation import format_song_context
 
 logger = logging.getLogger(__name__)
 device = get_device()
@@ -408,9 +409,7 @@ Respond in JSON:
             "quality_notes": "No songs to curate.",
         }
 
-    song_context = ""
-    for i, (score, song) in enumerate(ranked_songs[:max_songs]):
-        song_context += f'\n{i + 1}. "{song.title}" by {song.artist} | Mood: {song.mood} | BPM: {song.tempo:.0f} | Energy: {song.energy:.2f} | Relevance: {score:.4f}'
+    song_context = format_song_context(ranked_songs, max_songs)
 
     planner_context = ""
     if planner_plan:
@@ -431,7 +430,7 @@ Available songs (ranked by AI relevance):
 {song_context}
 
 Your task:
-1. Pick the best {max_songs} songs that match the vibe
+1. Pick the best {max_songs} songs that match the vibe, referring to each by its id= value
 2. Order them for optimal flow (energy arc, mood progression)
 3. Give each selected song a brief "why this track" explanation (1 sentence)
 4. Suggest 5-8 songs NOT in the library that would complement this playlist
@@ -441,8 +440,8 @@ Respond in JSON:
 {{
   "playlist_title": "Creative playlist name",
   "ai_dj_note": "2-3 sentence DJ introduction",
-  "ordered_library_ids": [list of song IDs in your chosen order],
-  "track_explanations": {{"song_id": "why this track fits"}},
+  "ordered_library_ids": [the id= values of your chosen songs, in order],
+  "track_explanations": {{"<id>": "why this track fits"}},
   "new_song_recommendations": [
     {{"title": "Song Title", "artist": "Artist Name", "reason": "why it complements"}}
   ],
@@ -464,10 +463,7 @@ Respond in JSON:
                 "quality_score": curation.get("quality_score"),
                 "quality_notes": curation.get("quality_notes"),
             }
-
-            result["ordered_library_ids"] = [int(x) for x in result["ordered_library_ids"] if x]
-            result["track_explanations"] = {str(k): v for k, v in result["track_explanations"].items()}
-
+            # Shapes are checked by the caller (utils.curation): one odd field must not discard the rest.
             return result
 
     except Exception:
